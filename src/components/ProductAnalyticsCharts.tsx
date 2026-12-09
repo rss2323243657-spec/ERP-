@@ -454,7 +454,7 @@ export const ProductAnalyticsCharts: React.FC<ProductAnalyticsChartsProps> = ({
 
                 return (
                   <div
-                    key={item.key}
+                    key={`${item.key}_${idx}`}
                     onClick={() => onSelectCategory && onSelectCategory(item.key)}
                     className="group p-2.5 rounded-lg bg-white border border-slate-200 hover:border-indigo-400 hover:shadow-xs transition-all cursor-pointer"
                   >
@@ -524,7 +524,7 @@ export const ProductAnalyticsCharts: React.FC<ProductAnalyticsChartsProps> = ({
                 ) : (
                   spuStats.slice(0, 30).map((spu, index) => (
                     <tr
-                      key={spu.key}
+                      key={`${spu.key}_${index}`}
                       onClick={() => onSelectSpu && onSelectSpu(spu.key)}
                       className="hover:bg-white transition-colors cursor-pointer group"
                     >

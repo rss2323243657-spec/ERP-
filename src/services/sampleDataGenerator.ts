@@ -4,32 +4,32 @@ import { ProductMappingItem } from '../types/sales';
 // Standard demo product mapping
 export const DEMO_PRODUCT_MAPPINGS: ProductMappingItem[] = [
   // PET1005 SPU - Harness
-  { SKU: 'PET1005-XS-BLK', SPU: 'PET1005', productType: 'Harness (背带鞍背)' },
-  { SKU: 'PET1005-S-BLK', SPU: 'PET1005', productType: 'Harness (背带鞍背)' },
-  { SKU: 'PET1005-M-BLK', SPU: 'PET1005', productType: 'Harness (背带鞍背)' },
-  { SKU: 'PET1005-L-BLK', SPU: 'PET1005', productType: 'Harness (背带鞍背)' },
-  { SKU: 'PET1005-XL-BLK', SPU: 'PET1005', productType: 'Harness (背带鞍背)' },
-  { SKU: 'PET1005-M-RED', SPU: 'PET1005', productType: 'Harness (背带鞍背)' },
-  { SKU: 'PET1005-L-RED', SPU: 'PET1005', productType: 'Harness (背带鞍背)' },
+  { SKU: 'PET1005-XS-BLK', itemId: '100501', SPU: 'PET1005', productType: 'Harness (背带鞍背)' },
+  { SKU: 'PET1005-S-BLK', itemId: '100502', SPU: 'PET1005', productType: 'Harness (背带鞍背)' },
+  { SKU: 'PET1005-M-BLK', itemId: '100503', SPU: 'PET1005', productType: 'Harness (背带鞍背)' },
+  { SKU: 'PET1005-L-BLK', itemId: '100504', SPU: 'PET1005', productType: 'Harness (背带鞍背)' },
+  { SKU: 'PET1005-XL-BLK', itemId: '100505', SPU: 'PET1005', productType: 'Harness (背带鞍背)' },
+  { SKU: 'PET1005-M-RED', itemId: '100506', SPU: 'PET1005', productType: 'Harness (背带鞍背)' },
+  { SKU: 'PET1005-L-RED', itemId: '100507', SPU: 'PET1005', productType: 'Harness (背带鞍背)' },
 
   // PET2008 SPU - Dog Toy
-  { SKU: 'PET2008-BALL-BLU', SPU: 'PET2008', productType: 'Dog Toy (咬胶玩具)' },
-  { SKU: 'PET2008-BALL-ORN', SPU: 'PET2008', productType: 'Dog Toy (咬胶玩具)' },
-  { SKU: 'PET2008-ROPE-TRI', SPU: 'PET2008', productType: 'Dog Toy (咬胶玩具)' },
-  { SKU: 'PET2008-SQUEAK-DUC', SPU: 'PET2008', productType: 'Dog Toy (咬胶玩具)' },
+  { SKU: 'PET2008-BALL-BLU', itemId: '200801', SPU: 'PET2008', productType: 'Dog Toy (咬胶玩具)' },
+  { SKU: 'PET2008-BALL-ORN', itemId: '200802', SPU: 'PET2008', productType: 'Dog Toy (咬胶玩具)' },
+  { SKU: 'PET2008-ROPE-TRI', itemId: '200803', SPU: 'PET2008', productType: 'Dog Toy (咬胶玩具)' },
+  { SKU: 'PET2008-SQUEAK-DUC', itemId: '200804', SPU: 'PET2008', productType: 'Dog Toy (咬胶玩具)' },
 
   // PET3012 SPU - Training Leash
-  { SKU: 'PET3012-5FT-BLK', SPU: 'PET3012', productType: 'Training (牵引训练绳)' },
-  { SKU: 'PET3012-6FT-REF', SPU: 'PET3012', productType: 'Training (牵引训练绳)' },
-  { SKU: 'PET3012-10FT-TRN', SPU: 'PET3012', productType: 'Training (牵引训练绳)' },
+  { SKU: 'PET3012-5FT-BLK', itemId: '301201', SPU: 'PET3012', productType: 'Training (牵引训练绳)' },
+  { SKU: 'PET3012-6FT-REF', itemId: '301202', SPU: 'PET3012', productType: 'Training (牵引训练绳)' },
+  { SKU: 'PET3012-10FT-TRN', itemId: '301203', SPU: 'PET3012', productType: 'Training (牵引训练绳)' },
 
   // PET4050 SPU - Grooming Brush
-  { SKU: 'PET4050-DESHED-GRN', SPU: 'PET4050', productType: 'Grooming (宠物美容梳)' },
-  { SKU: 'PET4050-SLICKER-BLU', SPU: 'PET4050', productType: 'Grooming (宠物美容梳)' },
+  { SKU: 'PET4050-DESHED-GRN', itemId: '405001', SPU: 'PET4050', productType: 'Grooming (宠物美容梳)' },
+  { SKU: 'PET4050-SLICKER-BLU', itemId: '405002', SPU: 'PET4050', productType: 'Grooming (宠物美容梳)' },
 
   // PET6001 SPU - Smart Pet Feeder
-  { SKU: 'PET6001-AUTO-WIFI', SPU: 'PET6001', productType: 'Smart Pet (智能喂食器)' },
-  { SKU: 'PET6001-CAMERA-4L', SPU: 'PET6001', productType: 'Smart Pet (智能喂食器)' },
+  { SKU: 'PET6001-AUTO-WIFI', itemId: '600101', SPU: 'PET6001', productType: 'Smart Pet (智能喂食器)' },
+  { SKU: 'PET6001-CAMERA-4L', itemId: '600102', SPU: 'PET6001', productType: 'Smart Pet (智能喂食器)' },
 ];
 
 export function createDemoOrderWorkbook(): XLSX.WorkBook {
@@ -174,6 +174,7 @@ export function createDemoMappingWorkbook(): XLSX.WorkBook {
   const wb = XLSX.utils.book_new();
   const rows = DEMO_PRODUCT_MAPPINGS.map((m) => ({
     线上商品SKU: m.SKU,
+    'Item ID (商品ID)': m.itemId || '',
     SPU: m.SPU,
     产品类型: m.productType,
   }));
@@ -181,3 +182,90 @@ export function createDemoMappingWorkbook(): XLSX.WorkBook {
   XLSX.utils.book_append_sheet(wb, ws, '产品映射表');
   return wb;
 }
+
+export function generateDemoReturnRows(
+  orders: { orderId: string; onlineProductSKU: string; unitPrice: number; month: string }[],
+  excludedOrders?: { orderId: string; onlineProductSKU: string; unitPrice: number; orderTime?: string; platformStatus?: string }[]
+): any[] {
+  const reasons = [
+    'Defective item (质量缺陷)',
+    'Wrong size (尺码不合适)',
+    'Customer changed mind (买家拍错/退意变卦)',
+    'Not as pictured/described (实物与图片不符)',
+    'Damaged in transit by carrier (物流运输中受损)',
+    'Missing accessories (配件缺失)',
+    'Delivered too late (派送超时)',
+  ];
+
+  const returnRows: any[] = [];
+  // Pick a realistic sample of orders (~6-8% return rate)
+  orders.forEach((o, idx) => {
+    // Generate returns for ~7% of valid orders
+    if (idx % 14 === 0) {
+      const isCancelledStatus = idx % 98 === 0; // occasional Cancelled to test exclusion
+      const keepIt = idx % 3 === 0; // 33% 仅退款 (Keep It = true), 67% 退货退款 (false)
+      const qty = idx % 28 === 0 ? 2 : 1;
+      const orderAmount = Number((o.unitPrice * qty).toFixed(2));
+      const reason = reasons[idx % reasons.length];
+
+      // Walmart liability vs Seller liability
+      // Logistics/late/carrier damage -> Walmart; Quality/wrong size -> Seller
+      let refundCoveredBy = 'Seller';
+      if (reason.includes('Damaged in transit') || reason.includes('Delivered too late') || idx % 4 === 0) {
+        refundCoveredBy = 'Walmart';
+      }
+
+      // Requirement 4: Column 1 is CUSTOMER_ORDER_NO, Column 2 is PO_NO (actual order number)
+      returnRows.push({
+        CUSTOMER_ORDER_NO: `ORD-CUST-${10000000 + idx}`,
+        PO_NO: o.orderId,
+        QUANTITY: qty,
+        RETURN_REASON: reason,
+        ITEM_ID: o.onlineProductSKU,
+        KEEP_IT: keepIt ? 'true' : 'false',
+        ORDER_AMOUNT: orderAmount,
+        REFUND_COVERED_BY: refundCoveredBy,
+        REFUND_STATUS: isCancelledStatus ? 'Cancelled' : 'Completed',
+      });
+    }
+  });
+
+  // Specifically include 3-4 returns for orders where platform status was Cancelled, but warehouse shipped anyway
+  if (excludedOrders && excludedOrders.length > 0) {
+    const cancelledOrders = excludedOrders.filter(
+      (e) => (e.platformStatus && e.platformStatus.toLowerCase().includes('cancel')) || (e.orderId && e.orderId.includes('10025'))
+    );
+    const toPick = cancelledOrders.slice(0, 4);
+    toPick.forEach((co, cIdx) => {
+      const qty = 1;
+      const orderAmount = Number((co.unitPrice || 25.99).toFixed(2));
+      // 50% Walmart liability (platform cancel delay), 50% Seller dispute
+      const refundCoveredBy = cIdx % 2 === 0 ? 'Walmart' : 'Seller';
+      returnRows.push({
+        CUSTOMER_ORDER_NO: `ORD-CUST-CANCEL-${20000000 + cIdx}`,
+        PO_NO: co.orderId,
+        QUANTITY: qty,
+        RETURN_REASON: 'Customer cancelled before shipping but platform shipped (客户申请取消平台延误发货)',
+        ITEM_ID: co.onlineProductSKU,
+        KEEP_IT: cIdx % 2 === 0 ? 'true' : 'false',
+        ORDER_AMOUNT: orderAmount,
+        REFUND_COVERED_BY: refundCoveredBy,
+        REFUND_STATUS: 'Completed',
+      });
+    });
+  }
+
+  return returnRows;
+}
+
+export function createDemoReturnWorkbook(
+  orders: { orderId: string; onlineProductSKU: string; unitPrice: number; month: string }[],
+  excludedOrders?: any[]
+): XLSX.WorkBook {
+  const wb = XLSX.utils.book_new();
+  const rows = generateDemoReturnRows(orders, excludedOrders);
+  const ws = XLSX.utils.json_to_sheet(rows);
+  XLSX.utils.book_append_sheet(wb, ws, 'Walmart_Returns');
+  return wb;
+}
+

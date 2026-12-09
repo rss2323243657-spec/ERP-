@@ -361,75 +361,68 @@ export const SalesTrendChart: React.FC<SalesTrendChartProps> = ({
             );
           })}
 
-          {/* Clean X Axis labels: Dynamic stride (>= 85px between ticks) ensuring zero collisions */}
-          {(() => {
-            const minLabelInterval = 85; // Strict 85px minimum between labels
-            const labelStep = Math.max(1, Math.ceil(minLabelInterval / colStep));
+          {/* Requirement 2: Every single date or range is clearly and fully labeled on the chart without skipping */}
+          {data.map((d, i) => {
+            const cx = getX(i);
 
-            return data.map((d, i) => {
-              const isFirst = i === 0;
-              const isLast = i === data.length - 1;
-              const isStepMatch = i % labelStep === 0;
+            // Ultra-concise label formatting to guarantee crystal clarity
+            let displayLabel = d.label;
+            let displaySubLabel = d.subLabel;
 
-              // Don't show last tick if it's too close to the previous shown tick
-              const prevShownIdx = Math.floor((data.length - 1) / labelStep) * labelStep;
-              const isTooCloseToPrev = isLast && (i - prevShownIdx) < labelStep * 0.7;
-
-              const show = (isStepMatch && !isLast) || (isLast && !isTooCloseToPrev) || isFirst;
-              if (!show) return null;
-
-              const cx = getX(i);
-
-              // Ultra-concise label formatting to avoid long-string overlapping
-              let displayLabel = d.label;
-              let displaySubLabel = d.subLabel;
-
-              if (granularity === 'day') {
-                const m = d.label.match(/(\d{1,2})[月\/-](\d{1,2})/);
-                displayLabel = m ? `${m[1]}/${m[2]}` : d.label.replace(/^\d{4}[年\/-]/, '').replace('月', '/').replace('日', '');
-              } else if (granularity === 'week') {
-                // e.g. "2025年第42周" -> "第42周"
-                const wm = d.label.match(/第?\s*(\d+)\s*周/);
-                displayLabel = wm ? `第${wm[1]}周` : d.label.replace(/^\d{4}[年\/-]/, '');
-                // SubLabel: "10/13 - 10/19" -> "10/13~" (concise)
-                if (d.subLabel) {
-                  const sm = d.subLabel.match(/(\d{1,2}\/\d{1,2})/);
-                  displaySubLabel = sm ? `${sm[1]}~` : d.subLabel;
-                }
-              } else if (granularity === 'month') {
-                // e.g. "2025年10月" -> "10月" or "25-10"
-                const mm = d.label.match(/(\d{4})[年\/-](\d{1,2})/);
-                displayLabel = mm ? `${mm[1].substring(2)}/${mm[2]}月` : d.label;
-              } else if (granularity === 'quarter') {
-                // e.g. "2025-Q4" or "2025年Q4" -> "25-Q4"
-                const qm = d.label.match(/(\d{4})[年\/-]?Q?(\d)/i);
-                displayLabel = qm ? `${qm[1].substring(2)}-Q${qm[2]}` : d.label;
+            if (granularity === 'day') {
+              const m = d.label.match(/(\d{1,2})[月\/-](\d{1,2})/);
+              displayLabel = m ? `${m[1]}/${m[2]}` : d.label.replace(/^\d{4}[年\/-]/, '').replace('月', '/').replace('日', '');
+              if (d.subLabel) {
+                const sm = d.subLabel.match(/\d{4}-(\d{2}-\d{2})/);
+                displaySubLabel = sm ? sm[1] : undefined;
               }
+            } else if (granularity === 'week') {
+              const wm = d.label.match(/第?\s*(\d+)\s*周/);
+              displayLabel = wm ? `第${wm[1]}周` : d.label.replace(/^\d{4}[年\/-]/, '');
+              if (d.subLabel) {
+                const sm = d.subLabel.match(/(\d{1,2}\/\d{1,2})/);
+                displaySubLabel = sm ? `${sm[1]}~` : d.subLabel;
+              }
+            } else if (granularity === 'month') {
+              const mm = d.label.match(/(\d{4})[年\/-](\d{1,2})/);
+              displayLabel = mm ? `${mm[1].substring(2)}/${mm[2]}月` : d.label;
+            } else if (granularity === 'quarter') {
+              const qm = d.label.match(/(\d{4})[年\/-]?Q?(\d)/i);
+              displayLabel = qm ? `${qm[1].substring(2)}-Q${qm[2]}` : d.label;
+            }
 
-              return (
-                <g key={i}>
+            return (
+              <g key={i}>
+                {/* Subtle vertical tick indicator */}
+                <line
+                  x1={cx}
+                  y1={paddingTop + chartInnerHeight}
+                  x2={cx}
+                  y2={paddingTop + chartInnerHeight + 5}
+                  stroke="#cbd5e1"
+                  strokeWidth="1.2"
+                />
+                <text
+                  x={cx}
+                  y={svgHeight - 34}
+                  textAnchor="middle"
+                  className="text-[11px] fill-slate-800 font-bold font-mono"
+                >
+                  {displayLabel}
+                </text>
+                {displaySubLabel && (
                   <text
                     x={cx}
-                    y={svgHeight - 34}
+                    y={svgHeight - 18}
                     textAnchor="middle"
-                    className="text-[11px] fill-slate-800 font-bold font-mono"
+                    className="text-[10px] fill-slate-400 font-mono"
                   >
-                    {displayLabel}
+                    {displaySubLabel}
                   </text>
-                  {displaySubLabel && (
-                    <text
-                      x={cx}
-                      y={svgHeight - 18}
-                      textAnchor="middle"
-                      className="text-[10px] fill-slate-400 font-mono"
-                    >
-                      {displaySubLabel}
-                    </text>
-                  )}
-                </g>
-              );
-            });
-          })()}
+                )}
+              </g>
+            );
+          })}
 
           <defs>
             <linearGradient id="trendCleanGradient" x1="0" y1="0" x2="0" y2="1">

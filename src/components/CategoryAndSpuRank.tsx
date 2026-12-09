@@ -36,11 +36,11 @@ export const CategoryAndSpuRank: React.FC<CategoryAndSpuRankProps> = ({
         </div>
 
         <div className="space-y-3 flex-1 overflow-y-auto max-h-[360px] pr-1">
-          {productTypes.map((item) => {
+          {productTypes.map((item, index) => {
             const sharePct = (item.sharePercentage || 0) * 100;
             return (
               <div
-                key={item.key}
+                key={`${item.key}_${index}`}
                 onClick={() => onSelectProductType(item.key)}
                 className="group p-3 rounded-lg bg-slate-50 border border-slate-200/80 hover:border-indigo-400 hover:bg-indigo-50/30 transition-all cursor-pointer"
               >
@@ -64,7 +64,7 @@ export const CategoryAndSpuRank: React.FC<CategoryAndSpuRankProps> = ({
                 </div>
 
                 <div className="flex items-center justify-between text-[11px] text-slate-500">
-                  <span>销量: {item.salesQuantity.toLocaleString()} 件</span>
+                  <span>销量: {item.salesQuantity.toLocaleString()} 件 | 订单: {item.orderCount.toLocaleString()} 笔</span>
                   <span>毛利率: {(item.basicGrossMargin * 100).toFixed(1)}%</span>
                   <span className="font-mono font-semibold text-indigo-700">全店占比: {sharePct.toFixed(1)}%</span>
                 </div>
@@ -91,8 +91,9 @@ export const CategoryAndSpuRank: React.FC<CategoryAndSpuRankProps> = ({
                 <th className="py-2.5 px-3 font-semibold">排名</th>
                 <th className="py-2.5 px-3 font-semibold">SPU</th>
                 <th className="py-2.5 px-3 font-semibold">产品类型</th>
-                <th className="py-2.5 px-3 font-semibold text-right">销量</th>
-                <th className="py-2.5 px-3 font-semibold text-right">销售额</th>
+                <th className="py-2.5 px-3 font-semibold text-right" title="实际发货件数累计">销量</th>
+                <th className="py-2.5 px-3 font-semibold text-right text-blue-700" title="有效去重订单数">订单数</th>
+                <th className="py-2.5 px-3 font-semibold text-right" title="最终销售额 = 发货数量 × 商品单价">销售额</th>
                 <th className="py-2.5 px-3 font-semibold text-right">毛利率</th>
                 <th className="py-2.5 px-3 font-semibold text-center">下钻</th>
               </tr>
@@ -102,7 +103,7 @@ export const CategoryAndSpuRank: React.FC<CategoryAndSpuRankProps> = ({
                 const rank = (spuPage - 1) * (spuPageSize === 99999 ? 0 : spuPageSize) + index + 1;
                 return (
                   <tr
-                    key={spu.key}
+                    key={`${spu.key}_${index}`}
                     className="hover:bg-slate-50 transition-colors cursor-pointer group"
                     onClick={() => onSelectSpu(spu.key)}
                   >
@@ -123,6 +124,9 @@ export const CategoryAndSpuRank: React.FC<CategoryAndSpuRankProps> = ({
                     </td>
                     <td className="py-2.5 px-3 text-right font-mono text-slate-700">
                       {spu.salesQuantity.toLocaleString()}
+                    </td>
+                    <td className="py-2.5 px-3 text-right font-mono font-semibold text-blue-700 bg-blue-50/20">
+                      {spu.orderCount.toLocaleString()}
                     </td>
                     <td className="py-2.5 px-3 text-right font-mono font-bold text-slate-900">
                       ${spu.finalSales.toFixed(2)}

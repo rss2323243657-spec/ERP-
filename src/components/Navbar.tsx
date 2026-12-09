@@ -13,14 +13,17 @@ import {
   TrendingUp,
   AlertCircle,
   Check,
+  RotateCcw,
 } from 'lucide-react';
+import { HelpTooltip } from './HelpTooltip';
 
 interface NavbarProps {
-  activeTab: 'dashboard' | 'trends' | 'products' | 'ai' | 'details' | 'quality';
-  setActiveTab: (tab: 'dashboard' | 'trends' | 'products' | 'ai' | 'details' | 'quality') => void;
+  activeTab: 'dashboard' | 'trends' | 'products' | 'returns' | 'ai' | 'details' | 'quality';
+  setActiveTab: (tab: 'dashboard' | 'trends' | 'products' | 'returns' | 'ai' | 'details' | 'quality') => void;
   globalSearch: string;
   setGlobalSearch: (val: string) => void;
   totalRecordsCount: number;
+  totalReturnsCount?: number;
   hasDemoData: boolean;
   onOpenUpload: () => void;
   onLoadDemo: () => void;
@@ -37,6 +40,7 @@ export const Navbar: React.FC<NavbarProps> = ({
   globalSearch,
   setGlobalSearch,
   totalRecordsCount,
+  totalReturnsCount = 0,
   hasDemoData,
   onOpenUpload,
   onLoadDemo,
@@ -54,24 +58,26 @@ export const Navbar: React.FC<NavbarProps> = ({
       {/* Top Banner if demo data is active */}
       {hasDemoData && (
         <div className="bg-amber-50 border-b border-amber-200/80 px-4 py-1.5 text-xs text-amber-800 flex items-center justify-between">
-          <div className="flex items-center space-x-2">
+          <div className="flex items-center space-x-1.5">
             <AlertCircle className="w-3.5 h-3.5 text-amber-600 shrink-0" />
-            <span>
-              <strong>提示：</strong>当前正处于<strong>【模拟业务演示数据】</strong>浏览状态。导入您真实的 ERP 订单前，建议先清空演示数据，避免数据合并统计。
-            </span>
+            <span className="font-medium">模拟业务演示数据</span>
+            <HelpTooltip
+              title="演示模式说明"
+              content="当前正处于模拟业务数据浏览状态。导入真实 ERP 订单前，建议先清空演示数据，避免数据合并统计。"
+            />
           </div>
           <div className="flex items-center space-x-2">
             <button
               onClick={onClearDemoData}
               className="text-xs font-medium text-amber-900 bg-amber-200/70 hover:bg-amber-200 px-2.5 py-0.5 rounded cursor-pointer transition-colors"
             >
-              清空演示数据
+              清空演示
             </button>
             <button
               onClick={onOpenUpload}
               className="text-xs font-semibold text-white bg-blue-600 hover:bg-blue-500 px-2.5 py-0.5 rounded cursor-pointer transition-colors"
             >
-              上传真实ERP数据
+              上传真实数据
             </button>
           </div>
         </div>
@@ -88,12 +94,13 @@ export const Navbar: React.FC<NavbarProps> = ({
               <div className="flex items-center space-x-2">
                 <span className="font-bold text-base text-slate-900 tracking-tight">Walmart US</span>
                 <span className="text-xs font-semibold px-2 py-0.5 rounded bg-blue-50 text-blue-700 border border-blue-200">
-                  ERP 销售数据分析系统
+                  ERP 销售数据分析
                 </span>
+                <HelpTooltip
+                  title="系统定位"
+                  content="沃尔玛多维销售与退货分析系统，提供订单清洗、双 SKU 对照、发货数量纠偏、多维排行及退货溯源。"
+                />
               </div>
-              <p className="text-[11px] text-slate-500 hidden sm:block">
-                线上SKU销售主键 · 发货数量精准纠偏 · 内部SKU对照留存
-              </p>
             </div>
           </div>
 
@@ -268,6 +275,23 @@ export const Navbar: React.FC<NavbarProps> = ({
           >
             <Layers className="w-3.5 h-3.5" />
             <span>产品多维分析</span>
+          </button>
+
+          <button
+            onClick={() => setActiveTab('returns')}
+            className={`inline-flex items-center space-x-2 px-3 py-1.5 rounded-md font-medium transition-colors cursor-pointer ${
+              activeTab === 'returns'
+                ? 'bg-rose-50 text-rose-700 border border-rose-200 font-bold shadow-2xs'
+                : 'text-slate-600 hover:text-slate-900 hover:bg-slate-100'
+            }`}
+          >
+            <RotateCcw className="w-3.5 h-3.5 text-rose-600" />
+            <span>退货数据分析</span>
+            {totalReturnsCount > 0 && (
+              <span className="ml-1 text-[10px] px-1.5 py-0.2 rounded-full bg-rose-100 text-rose-800 border border-rose-200 font-mono">
+                {totalReturnsCount.toLocaleString()}
+              </span>
+            )}
           </button>
 
           <button

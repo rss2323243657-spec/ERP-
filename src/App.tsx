@@ -10,8 +10,10 @@ import {
 import {
   getAllCleanSalesRecords,
   saveCleanSalesRecords,
+  replaceCleanSalesRecords,
   getAllExcludedRecords,
   saveExcludedRecords,
+  replaceExcludedRecords,
   getAllAdjustmentRecords,
   saveAdjustmentRecords,
   getAllProductMappings,
@@ -22,18 +24,25 @@ import {
   clearDemoDataOnly,
   getSavedMonthlyExchangeRates,
   saveMonthlyExchangeRatesToStorage,
+  saveReturnRecords,
+  replaceReturnRecords,
+  getAllReturnRecords,
 } from './services/db';
 import {
   filterAndAggregateSales,
   processWorkbookOrders,
   recalculateRecordsWithExchangeRates,
+  parseReturnRows,
+  rematchCancelledOrders,
   DEFAULT_MONTHLY_EXCHANGE_RATES,
 } from './services/dataProcessor';
 import {
   DEMO_PRODUCT_MAPPINGS,
   createDemoOrderWorkbook,
+  generateDemoReturnRows,
 } from './services/sampleDataGenerator';
 import { exportToXLSX, exportToCSV, formatCleanRecordsForExport } from './services/exporter';
+import { StandardReturnRecord } from './types/sales';
 
 import { Navbar } from './components/Navbar';
 import { FilterBar } from './components/FilterBar';
@@ -49,6 +58,8 @@ import { SalesRawTable } from './components/SalesRawTable';
 import { DataUploadModal } from './components/DataUploadModal';
 import { ProductMultiAnalysis } from './components/ProductMultiAnalysis';
 import { SalesAiAnalysisTab } from './components/SalesAiAnalysisTab';
+import { SalesDataOverview } from './components/SalesDataOverview';
+import { ReturnAnalyticsTab, QualityNavigationContext } from './components/ReturnAnalyticsTab';
 import { ConfirmModal } from './components/ConfirmModal';
 
 export default function App() {
@@ -57,8 +68,10 @@ export default function App() {
   const [adjustmentRecords, setAdjustmentRecords] = useState<AdjustmentRecord[]>([]);
   const [processingLogs, setProcessingLogs] = useState<ProcessingLog[]>([]);
   const [productMappings, setProductMappings] = useState<Map<string, ProductMappingItem>>(new Map());
+  const [returnRecords, setReturnRecords] = useState<StandardReturnRecord[]>([]);
 
-  const [activeTab, setActiveTab] = useState<'dashboard' | 'trends' | 'products' | 'ai' | 'details' | 'quality'>('dashboard');
+  const [activeTab, setActiveTab] = useState<'dashboard' | 'trends' | 'products' | 'returns' | 'ai' | 'details' | 'quality'>('dashboard');
+  const [qualityNavigationContext, setQualityNavigationContext] = useState<QualityNavigationContext | null>(null);
   const [isLoadingDemo, setIsLoadingDemo] = useState(false);
   const [isInitializing, setIsInitializing] = useState(true);
 
@@ -120,18 +133,51 @@ export default function App() {
   useEffect(() => {
     async function loadData() {
       try {
-        const [savedSales, savedExcluded, savedAdj, savedMappings, savedLogs] = await Promise.all([
+        const [savedSales, savedExcluded, savedAdj, savedMappings, savedLogs, savedReturns] = await Promise.all([
           getAllCleanSalesRecords(),
           getAllExcludedRecords(),
           getAllAdjustmentRecords(),
           getAllProductMappings(),
           getAllProcessingLogs(),
+          getAllReturnRecords(),
         ]);
 
         const mappingMap = new Map<string, ProductMappingItem>();
         if (savedMappings.length > 0) {
-          savedMappings.forEach((m) => mappingMap.set(m.SKU, m));
+          // Deduplicate saved mappings first to prevent exponential duplicate keys
+          const uniqueSaved = new Map<string, ProductMappingItem>();
+          savedMappings.forEach((m) => {
+            const canonKey = `${(m.SKU || '').trim().toUpperCase()}|${(m.itemId || '').trim().toUpperCase()}`;
+            if (canonKey !== '|' && !uniqueSaved.has(canonKey)) {
+              uniqueSaved.set(canonKey, m);
+            }
+          });
+
+          uniqueSaved.forEach((m) => {
+            if (m.SKU) {
+              mappingMap.set(m.SKU, m);
+              mappingMap.set(m.SKU.trim().toUpperCase(), m);
+              const cleanSku = m.SKU.trim().replace(/\.0+$/, '');
+              mappingMap.set(cleanSku, m);
+              mappingMap.set(cleanSku.toUpperCase(), m);
+            }
+            if (m.itemId) {
+              mappingMap.set(m.itemId, m);
+              mappingMap.set(m.itemId.trim().toUpperCase(), m);
+              const cleanItem = m.itemId.trim().replace(/\.0+$/, '');
+              mappingMap.set(cleanItem, m);
+              mappingMap.set(cleanItem.toUpperCase(), m);
+              const digits = cleanItem.replace(/\D/g, '');
+              if (digits.length >= 4) {
+                mappingMap.set(digits, m);
+              }
+            }
+          });
           setProductMappings(mappingMap);
+        }
+
+        if (savedReturns.length > 0) {
+          setReturnRecords(savedReturns);
         }
 
         if (savedSales.length > 0) {
@@ -187,6 +233,11 @@ export default function App() {
       setAdjustmentRecords(result.adjustmentRecords);
       setProcessingLogs([result.log]);
 
+      // Generate demo return records (including cancelled-but-shipped returns)
+      const demoReturnRows = generateDemoReturnRows(result.cleanRecords, result.excludedRecords);
+      const parsedReturns = parseReturnRows(demoReturnRows, result.cleanRecords, mappingsToUse, 'Walmart_Returns_Demo.xlsx', result.excludedRecords);
+      setReturnRecords(parsedReturns.validReturns);
+
       // Set default date range to all demo data
       setFilters((prev) => ({
         ...prev,
@@ -195,10 +246,11 @@ export default function App() {
       }));
 
       await Promise.all([
-        saveCleanSalesRecords(result.cleanRecords),
-        saveExcludedRecords(result.excludedRecords),
+        replaceCleanSalesRecords(result.cleanRecords),
+        replaceExcludedRecords(result.excludedRecords),
         saveAdjustmentRecords(result.adjustmentRecords),
         saveProcessingLog(result.log),
+        replaceReturnRecords(parsedReturns.validReturns),
       ]);
     } catch (e) {
       console.error('Failed demo load:', e);
@@ -207,13 +259,21 @@ export default function App() {
     }
   };
 
+  // Save returns handler (Requirement 3)
+  const handleSaveReturns = async (newReturns: StandardReturnRecord[], mode: 'replace' | 'append') => {
+    const updated = mode === 'replace' ? newReturns : [...returnRecords, ...newReturns];
+    setReturnRecords(updated);
+    await saveReturnRecords(updated);
+    showToast(`已成功将 ${newReturns.length} 条退货核算数据保存入库！`);
+  };
+
   // Clear demo data only (including demo mapping) - using in-app ConfirmModal
   const handleClearDemoData = () => {
     setConfirmDialog({
       isOpen: true,
       title: '清空模拟业务演示数据',
       description:
-        '确认清空当前的【模拟演示数据】（包含示例产品映射关系表）吗？清空后将仅保留您正式上传的真实业务数据，防止与演示数据混合汇总。',
+        '确认清空当前的【模拟演示数据】（包含示例产品映射关系表与退货数据）吗？清空后将仅保留您正式上传的真实业务数据，防止与演示数据混合汇总。',
       confirmText: '确认清空演示数据',
       action: async () => {
         try {
@@ -221,12 +281,13 @@ export default function App() {
           await clearDemoDataOnly();
           const updated = cleanRecords.filter((r) => !r.isDemoData);
           setCleanRecords(updated);
+          setReturnRecords([]);
           setProductMappings(new Map());
           setFilters((prev) => ({
             ...prev,
             selectedDateRange: ['', ''],
           }));
-          showToast('已成功清除演示数据及示例产品映射表！现在上传的文件将不会与任何示例数据混合。');
+          showToast('已成功清除演示数据、示例退货及示例产品映射表！');
         } catch (err: any) {
           console.error('Clear demo error:', err);
           showToast('清除演示数据失败: ' + (err?.message || '未知错误'));
@@ -241,7 +302,7 @@ export default function App() {
       isOpen: true,
       title: '彻底清空全部系统数据',
       description:
-        '确认清空系统内所有已导入的销售订单底账、产品映射关系表、排除明细与修正日志吗？清空后系统将重置为空白状态，此操作不可逆。',
+        '确认清空系统内所有已导入的销售订单底账、退货数据、产品映射关系表、排除明细与修正日志吗？清空后系统将重置为空白状态，此操作不可逆。',
       confirmText: '确认清空全部数据',
       action: async () => {
         try {
@@ -251,6 +312,7 @@ export default function App() {
           setExcludedRecords([]);
           setAdjustmentRecords([]);
           setProcessingLogs([]);
+          setReturnRecords([]);
           setProductMappings(new Map());
           setFilters((prev) => ({
             ...prev,
@@ -265,16 +327,47 @@ export default function App() {
     });
   };
 
+  // Helper to extract canonical deduplicated mappings
+  const getCanonicalUniqueMappings = (map: Map<string, ProductMappingItem>): ProductMappingItem[] => {
+    const unique = new Map<string, ProductMappingItem>();
+    for (const m of map.values()) {
+      const canonKey = `${(m.SKU || '').trim().toUpperCase()}|${(m.itemId || '').trim().toUpperCase()}`;
+      if (canonKey !== '|' && !unique.has(canonKey)) {
+        unique.set(canonKey, m);
+      }
+    }
+    return Array.from(unique.values());
+  };
+
   // Add single product mapping item
   const handleAddProductMapping = async (item: ProductMappingItem) => {
     const updated = new Map(productMappings);
-    updated.set(item.SKU, item);
+    if (item.SKU) {
+      updated.set(item.SKU, item);
+      updated.set(item.SKU.trim().toUpperCase(), item);
+      const cleanSku = item.SKU.trim().replace(/\.0+$/, '');
+      updated.set(cleanSku, item);
+      updated.set(cleanSku.toUpperCase(), item);
+    }
+    if (item.itemId) {
+      updated.set(item.itemId, item);
+      updated.set(item.itemId.trim().toUpperCase(), item);
+      const cleanItem = item.itemId.trim().replace(/\.0+$/, '');
+      updated.set(cleanItem, item);
+      updated.set(cleanItem.toUpperCase(), item);
+      const digits = cleanItem.replace(/\D/g, '');
+      if (digits.length >= 4) {
+        updated.set(digits, item);
+      }
+    }
     setProductMappings(updated);
-    await saveProductMappings(Array.from(updated.values()));
+    await saveProductMappings(getCanonicalUniqueMappings(updated));
 
     setCleanRecords((prev) =>
       prev.map((r) => {
-        if (r.onlineProductSKU === item.SKU) {
+        const isSkuMatch = item.SKU && (r.onlineProductSKU === item.SKU || r.onlineProductSKU.toUpperCase() === item.SKU.toUpperCase());
+        const isItemMatch = item.itemId && r.itemId && (r.itemId === item.itemId || r.itemId.replace(/\D/g, '') === item.itemId.replace(/\D/g, ''));
+        if (isSkuMatch || isItemMatch) {
           return {
             ...r,
             SPU: item.SPU,
@@ -285,6 +378,13 @@ export default function App() {
         return r;
       })
     );
+
+    // Auto re-link existing return records with the newly added mapping
+    if (returnRecords.length > 0) {
+      const relinked = parseReturnRows(returnRecords, cleanRecords, updated, undefined, excludedRecords);
+      setReturnRecords(relinked.validReturns);
+      await replaceReturnRecords(relinked.validReturns);
+    }
   };
 
   // Sync monthly exchange rates and recalculate all current clean records immediately (Requirement 7)
@@ -304,13 +404,38 @@ export default function App() {
   // Bulk update product mappings from upload
   const handleSaveBulkMappings = async (items: ProductMappingItem[]) => {
     const updated = new Map(productMappings);
-    items.forEach((m) => updated.set(m.SKU, m));
+    items.forEach((m) => {
+      if (m.SKU) {
+        updated.set(m.SKU, m);
+        updated.set(m.SKU.trim().toUpperCase(), m);
+        const cleanSku = m.SKU.trim().replace(/\.0+$/, '');
+        updated.set(cleanSku, m);
+        updated.set(cleanSku.toUpperCase(), m);
+      }
+      if (m.itemId) {
+        updated.set(m.itemId, m);
+        updated.set(m.itemId.trim().toUpperCase(), m);
+        const cleanItem = m.itemId.trim().replace(/\.0+$/, '');
+        updated.set(cleanItem, m);
+        updated.set(cleanItem.toUpperCase(), m);
+        const digits = cleanItem.replace(/\D/g, '');
+        if (digits.length >= 4) {
+          updated.set(digits, m);
+        }
+      }
+    });
     setProductMappings(updated);
-    await saveProductMappings(Array.from(updated.values()));
+    await saveProductMappings(getCanonicalUniqueMappings(updated));
 
     setCleanRecords((prev) =>
       prev.map((r) => {
-        const m = updated.get(r.onlineProductSKU);
+        let m = updated.get(r.onlineProductSKU) || (r.itemId ? updated.get(r.itemId) : undefined);
+        if (!m && r.candidateItemIds) {
+          for (const cid of r.candidateItemIds) {
+            m = updated.get(cid) || updated.get(cid.trim().toUpperCase());
+            if (m) break;
+          }
+        }
         if (m) {
           return {
             ...r,
@@ -322,6 +447,13 @@ export default function App() {
         return r;
       })
     );
+
+    // Auto re-link existing return records with the newly imported product mappings!
+    if (returnRecords.length > 0) {
+      const relinked = parseReturnRows(returnRecords, cleanRecords, updated, undefined, excludedRecords);
+      setReturnRecords(relinked.validReturns);
+      await replaceReturnRecords(relinked.validReturns);
+    }
   };
 
   // Save freshly processed uploaded orders with replace or append
@@ -371,12 +503,60 @@ export default function App() {
       internalSkuSearch: '',
     }));
 
-    await Promise.all([
-      saveCleanSalesRecords(finalClean),
-      saveExcludedRecords(finalExcluded),
-      saveAdjustmentRecords(finalAdj),
-      saveProcessingLog(result.log),
-    ]);
+    // Auto re-link existing return records against newly uploaded sales records!
+    if (returnRecords.length > 0) {
+      const relinked = parseReturnRows(returnRecords, finalClean, productMappings, undefined, finalExcluded);
+      setReturnRecords(relinked.validReturns);
+      await replaceReturnRecords(relinked.validReturns);
+    }
+
+    if (mode === 'replace') {
+      await Promise.all([
+        replaceCleanSalesRecords(finalClean),
+        replaceExcludedRecords(finalExcluded),
+        saveAdjustmentRecords(finalAdj),
+        saveProcessingLog(result.log),
+      ]);
+    } else {
+      await Promise.all([
+        saveCleanSalesRecords(finalClean),
+        saveExcludedRecords(finalExcluded),
+        saveAdjustmentRecords(finalAdj),
+        saveProcessingLog(result.log),
+      ]);
+    }
+  };
+
+  // Rematch cancelled-but-shipped orders from excluded list back into clean sales
+  const handleRematchCancelledOrders = async (targetOrderIds?: string[]) => {
+    try {
+      const res = rematchCancelledOrders({
+        targetOrderIds,
+        cleanRecords,
+        excludedRecords,
+        returnRecords,
+        productMappings,
+        monthlyExchangeRates,
+      });
+      if (res.restoredCount === 0) {
+        showToast('未检测到需要重新匹配的【平台未及时取消仍发货】订单');
+        return;
+      }
+      setCleanRecords(res.newCleanRecords);
+      setExcludedRecords(res.newExcludedRecords);
+      setReturnRecords(res.newReturnRecords);
+
+      await Promise.all([
+        replaceCleanSalesRecords(res.newCleanRecords),
+        replaceExcludedRecords(res.newExcludedRecords),
+        replaceReturnRecords(res.newReturnRecords),
+      ]);
+
+      showToast(`已成功重新匹配并恢复 ${res.restoredCount} 笔【平台取消延误仍发货】订单纳入销售与对应月份退货率！`);
+    } catch (err: any) {
+      console.error('Failed to rematch cancelled orders:', err);
+      showToast(`重新匹配失败: ${err?.message || '未知错误'}`);
+    }
   };
 
   // Export clean data
@@ -487,6 +667,7 @@ export default function App() {
         globalSearch={filters.globalSearch}
         setGlobalSearch={(val) => setFilters((prev) => ({ ...prev, globalSearch: val }))}
         totalRecordsCount={cleanRecords.length}
+        totalReturnsCount={returnRecords.length}
         hasDemoData={hasDemoData}
         onOpenUpload={() => setShowUploadModal(true)}
         onLoadDemo={() => loadDemoData()}
@@ -500,7 +681,8 @@ export default function App() {
       {/* Main Container */}
       <main className="flex-1 max-w-7xl w-full mx-auto px-4 sm:px-6 lg:px-8 py-5">
         {/* Filter Bar (Active in executive dashboard and sales trend tabs; Product Multi-Analysis has its own independent dedicated dimensions) */}
-        {(activeTab === 'dashboard' || activeTab === 'trends') && (
+        {/* Filter Bar for Executive Dashboard */}
+        {activeTab === 'dashboard' && (
           <FilterBar
             filters={filters}
             setFilters={setFilters}
@@ -541,40 +723,14 @@ export default function App() {
           </div>
         )}
 
-        {/* TAB 2: SALES DATA OVERVIEW (Requirement 3: Renamed from sales trend) */}
+        {/* TAB 2: SALES DATA OVERVIEW (Requirement 1: Optimized with time dimension matching ProductAnalyticsCharts) */}
         {activeTab === 'trends' && (
-          <div className="space-y-6 animate-fadeIn">
-            <div className="bg-white border border-slate-200 rounded-xl p-4 shadow-xs">
-              <div className="flex flex-wrap items-center justify-between gap-3">
-                <div>
-                  <h2 className="text-base font-bold text-slate-900">
-                    销售数据总览
-                  </h2>
-                  <p className="text-xs text-slate-500 mt-0.5">
-                    基于发货订单有效销售核算 · 支持量额毛利多指标与时间粒度自由切换
-                  </p>
-                </div>
-                <button
-                  onClick={() => setShowAiModal(true)}
-                  className="px-4 py-2 rounded-lg bg-blue-600 hover:bg-blue-700 text-white font-semibold text-xs shadow-xs cursor-pointer"
-                >
-                  生成全店经营诊断
-                </button>
-              </div>
-            </div>
-
-            <KPICards kpis={kpis} timeComparison={timeComparison} />
-
-            <AnomalyAlerts anomalies={anomalies} />
-
-            <SalesTrendChart
-              data={aggregatedByTime}
-              granularity={filters.timeGranularity}
-              activeMetric={filters.primaryMetric}
-              onMetricChange={(m) => setFilters((prev) => ({ ...prev, primaryMetric: m }))}
-              showAiAutoAnalysis={true}
-            />
-          </div>
+          <SalesDataOverview
+            allRecords={cleanRecords}
+            onOpenAiModal={() => setShowAiModal(true)}
+            maxDateFound={maxDateFound}
+            onSelectSkuForDrillDown={(sku) => setDrillDownSku(sku)}
+          />
         )}
 
         {/* TAB 3: PRODUCT ANALYSIS (SKU / SPU / CATEGORY - DEDICATED MULTI-DIMENSIONAL COMPARISON & DRILLDOWN) */}
@@ -587,7 +743,24 @@ export default function App() {
           </div>
         )}
 
-        {/* TAB 4: DEDICATED SALES AI ANALYSIS (Requirement 3: Dedicated Section with shop & product multi-dimensional depth) */}
+        {/* TAB 4: WALMART RETURN DATA ANALYSIS (Requirement 4: 退货数据联动分析与四幅饼图) */}
+        {activeTab === 'returns' && (
+          <div className="space-y-6 animate-fadeIn">
+            <ReturnAnalyticsTab
+              salesRecords={cleanRecords}
+              returnRecords={returnRecords}
+              productMappings={productMappings}
+              onOpenUpload={() => setShowUploadModal(true)}
+              onSelectSkuForDrillDown={(sku) => setDrillDownSku(sku)}
+              onNavigateToQuality={(ctx) => {
+                if (ctx) setQualityNavigationContext(ctx);
+                setActiveTab('quality');
+              }}
+            />
+          </div>
+        )}
+
+        {/* TAB 5: DEDICATED SALES AI ANALYSIS */}
         {activeTab === 'ai' && (
           <div className="space-y-6 animate-fadeIn">
             <SalesAiAnalysisTab
@@ -597,24 +770,30 @@ export default function App() {
           </div>
         )}
 
-        {/* TAB 5: CLEAN SALES DATA DETAILS TABLE */}
+        {/* TAB 6: CLEAN SALES DATA DETAILS TABLE (Requirement 1: 拥有独立的月份与自定义时间筛选) */}
         {activeTab === 'details' && (
           <div className="animate-fadeIn">
-            <SalesRawTable records={filteredRecords} />
+            <SalesRawTable records={cleanRecords} />
           </div>
         )}
 
-        {/* TAB 6: DATA QUALITY CENTER */}
+        {/* TAB 7: DATA QUALITY CENTER */}
         {activeTab === 'quality' && (
           <div className="animate-fadeIn">
             <DataQualityCenter
               adjustments={adjustmentRecords}
               excluded={excludedRecords}
               cleanRecords={cleanRecords}
+              returnRecords={returnRecords}
+              productMappings={productMappings}
               logs={processingLogs}
               onAddProductMapping={handleAddProductMapping}
               monthlyExchangeRates={monthlyExchangeRates}
               onSyncExchangeRates={handleSyncExchangeRates}
+              onRematchCancelledOrders={handleRematchCancelledOrders}
+              onNavigateToReturns={() => setActiveTab('returns')}
+              navigationContext={qualityNavigationContext}
+              onClearNavigationContext={() => setQualityNavigationContext(null)}
             />
           </div>
         )}
@@ -644,13 +823,17 @@ export default function App() {
         </div>
       )}
 
-      {/* Upload Modal with Progress Bar & Mode Choice */}
+      {/* Upload Modal with Progress Bar, Return Data Import & Mode Choice */}
       <DataUploadModal
         isOpen={showUploadModal}
         onClose={() => setShowUploadModal(false)}
         productMappings={productMappings}
         onSaveMappings={handleSaveBulkMappings}
+        cleanRecords={cleanRecords}
+        excludedRecords={excludedRecords}
+        returnRecords={returnRecords}
         onSaveProcessedOrders={handleSaveProcessedOrders}
+        onSaveReturns={handleSaveReturns}
         hasDemoData={hasDemoData}
         onClearDemoData={handleClearDemoData}
       />

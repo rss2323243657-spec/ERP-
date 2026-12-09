@@ -269,18 +269,42 @@ function generateRigorousDeterministicReport(
     volRevAnalysis = `当前统计区间内基础销售单价 ASP 稳定在 $${kpis.averageSellingPrice.toFixed(2)}，整体订单数达 ${kpis.orderCount} 笔。`;
   }
 
-  return `## 一、整体销售表现概括
-* **最终销售额 (finalSales)**: $${kpis.finalSales.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} (口径: 实际发货数量 × 商品单价)
-* **环比销售额变化**: ${momSalesStr}
-* **同比销售额变化**: ${yoySalesStr}
-* **最终销量 (salesQuantity)**: ${kpis.salesQuantity.toLocaleString()} 件 (环比: ${momQtyStr})
-* **基础毛利 & 毛利率**: $${kpis.basicGrossProfit.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} (毛利率: ${(kpis.basicGrossMargin * 100).toFixed(2)}%)
-* **平均销售单价 (ASP)**: $${kpis.averageSellingPrice.toFixed(2)} / 件
-* **动销覆盖度**: 在售 Walmart销售SKU ${kpis.activeOnlineSkuCount} 个，SPU ${kpis.activeSpuCount} 个，订单数 ${kpis.orderCount} 笔
+  // Order depth & units per order (Requirement 4)
+  const unitsPerOrder = kpis.orderCount > 0 ? (kpis.salesQuantity / kpis.orderCount).toFixed(2) : '1.00';
+  const aov = kpis.orderCount > 0 ? kpis.finalSales / kpis.orderCount : 0;
+
+  return `> **数据统一核算口径**:  
+> 1. 订单最终销售额 = 发货数量 × 商品单价 (finalSales)  
+> 2. 最终销量 = 实际出库发货件数累计 (salesQuantity)  
+> 3. 订单数依靠【订单号 + 线上商品SKU + 发货数量>0】三个维度联合判定，去重有效订单 (orderCount)
 
 ---
 
-## 二、业绩增长主要来源
+## 一、大盘核心经营指标概括
+* **最终销售额 (finalSales)**: **$${kpis.finalSales.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}** (口径: 实际发货数量 × 商品单价)
+* **环比销售额变化**: ${momSalesStr}
+* **同比销售额变化**: ${yoySalesStr}
+* **出库最终销量 (salesQuantity)**: **${kpis.salesQuantity.toLocaleString()} 件** (环比: ${momQtyStr})
+* **有效履约订单数 (orderCount)**: **${kpis.orderCount.toLocaleString()} 笔** (单均发货件数: **${unitsPerOrder} 件/单**)
+* **平均客单价 (AOV)**: **$${aov.toFixed(2)}** vs **平均单价 (ASP)**: **$${kpis.averageSellingPrice.toFixed(2)}**
+* **基础毛利 & 毛利率**: **$${kpis.basicGrossProfit.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}** (基础毛利率: **${(kpis.basicGrossMargin * 100).toFixed(2)}%**)
+* **动销覆盖度**: 在售 Walmart销售SKU ${kpis.activeOnlineSkuCount} 款，SPU ${kpis.activeSpuCount} 款
+
+---
+
+## 二、订单深度与连带购买率剖析 (销量 vs 订单数)
+* **核心现象**: 最终出库发货 ${kpis.salesQuantity.toLocaleString()} 件，对应去重订单数 ${kpis.orderCount.toLocaleString()} 笔，单均件数为 **${unitsPerOrder} 件/单**。
+* **业务研判**: 
+  - ${Number(unitsPerOrder) <= 1.05 ? '全店订单以单件孤立购买为主，连带购买率较低。建议在 Walmart 平台设置 Virtual Bundle（组合捆绑包）或设置满件阶梯优惠（Buy More Save More），提升客单价分摊头程物流与平台单笔佣金。' : '店铺具备良好的多件组合动销基础，存在较好的同款多件或关联复购心智，有利于平摊单笔配送成本。'}
+
+---
+
+## 三、销量与销售额 (量价关系) 深度剖析
+${volRevAnalysis}
+
+---
+
+## 四、业绩增长主要来源 (Top 动销梯队)
 根据销售贡献排行，主力支撑层级如下：
 ${topGainers
   .map(
@@ -292,7 +316,7 @@ ${topGainers
 
 ---
 
-## 三、业绩薄弱与下滑来源
+## 五、业绩薄弱与下滑来源 (滞销与承压单品)
 销售贡献垫底或存在下行压力的产品：
 ${topDecliners
   .map(
@@ -304,12 +328,7 @@ ${topDecliners
 
 ---
 
-## 四、销量与销售额(ASP)关系深度剖析
-${volRevAnalysis}
-
----
-
-## 五、严谨归因（事实 vs 假设）
+## 六、严谨归因（事实 vs 假设）
 ### 1. 【已证实数据事实】
 - 当前全店基础毛利率为 ${(kpis.basicGrossMargin * 100).toFixed(1)}%，销售成本为 $${kpis.salesCost.toFixed(2)}。
 - 产品大类销售结构占比前序类别为：${categories.slice(0, 2).map((c) => `${c.type} (${c.share})`).join('、')}。
@@ -322,11 +341,13 @@ ${volRevAnalysis}
 
 ---
 
-## 六、针对性 Walmart 运营落地建议
-1. **针对主力款 (${topGainers[0]?.onlineProductSKU || '头部SKU'})**:
+## 七、针对性 Walmart 运营落地建议
+1. **针对主力爆款 (${topGainers[0]?.onlineProductSKU || '头部SKU'})**:
    - 重点锁定 WFS 仓备货周转，维持至少 30-45 天安全库存天数，避免断货丢掉 Buy Box。
 2. **针对低毛利/薄弱款**:
    - 重新核算头程、Walmart 15%平台佣金及 WFS 配送费，剔除负利润SKU，调整原价与促销力度。
-3. **针对数量修正与未匹配项**:
+3. **针对连带率偏低问题**:
+   - 针对动销主力款推行 Virtual Bundles 组合搭售，并在详情页设置关联商品对比推荐。
+4. **针对数量修正与未匹配项**:
    - 检查【数据质量中心】中商品数量≠发货数量的订单，核对 ERP 出库是否发生砍单或分仓拆包。`;
 }

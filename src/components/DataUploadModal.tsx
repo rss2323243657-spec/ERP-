@@ -17,23 +17,35 @@ import {
   inspectWorkbookSheets,
   processWorkbookOrders,
   parseProductMappingFile,
+  parseReturnWorkbook,
+  safeReadWorkbook,
   SheetAnalysis,
 } from '../services/dataProcessor';
 import { getSavedMonthlyExchangeRates } from '../services/db';
+import { HelpTooltip } from './HelpTooltip';
 import {
   StandardSalesRecord,
   ExcludedRecord,
   AdjustmentRecord,
   ProductMappingItem,
   ProcessingLog,
+  StandardReturnRecord,
 } from '../types/sales';
-import { createDemoOrderWorkbook, createDemoMappingWorkbook } from '../services/sampleDataGenerator';
+import {
+  createDemoOrderWorkbook,
+  createDemoMappingWorkbook,
+  createDemoReturnWorkbook,
+  generateDemoReturnRows,
+} from '../services/sampleDataGenerator';
 
 interface DataUploadModalProps {
   isOpen: boolean;
   onClose: () => void;
   productMappings: Map<string, ProductMappingItem>;
   onSaveMappings: (mappings: ProductMappingItem[]) => void;
+  cleanRecords: StandardSalesRecord[];
+  excludedRecords?: ExcludedRecord[];
+  returnRecords: StandardReturnRecord[];
   onSaveProcessedOrders: (
     results: {
       cleanRecords: StandardSalesRecord[];
@@ -44,6 +56,7 @@ interface DataUploadModalProps {
     },
     mode: 'replace' | 'append'
   ) => void;
+  onSaveReturns: (returns: StandardReturnRecord[], mode: 'replace' | 'append') => void;
   hasDemoData: boolean;
   onClearDemoData: () => void;
 }
@@ -53,11 +66,15 @@ export const DataUploadModal: React.FC<DataUploadModalProps> = ({
   onClose,
   productMappings,
   onSaveMappings,
+  cleanRecords,
+  excludedRecords,
+  returnRecords,
   onSaveProcessedOrders,
+  onSaveReturns,
   hasDemoData,
   onClearDemoData,
 }) => {
-  const [activeTab, setActiveTab] = useState<'orders' | 'mappings'>('orders');
+  const [activeTab, setActiveTab] = useState<'orders' | 'returns' | 'mappings'>('orders');
   const [loading, setLoading] = useState(false);
   const [uploadProgress, setUploadProgress] = useState<{
     percent: number;
@@ -76,8 +93,30 @@ export const DataUploadModal: React.FC<DataUploadModalProps> = ({
   const [importMode, setImportMode] = useState<'replace' | 'append'>('replace');
   const [processingSummary, setProcessingSummary] = useState<ProcessingLog | null>(null);
 
+  // Return data import states (Requirement 3)
+  const [returnFile, setReturnFile] = useState<File | null>(null);
+  const [parsedReturns, setParsedReturns] = useState<StandardReturnRecord[]>([]);
+  const [returnCancelledCount, setReturnCancelledCount] = useState(0);
+  const [returnTotalParsed, setReturnTotalParsed] = useState(0);
+  const [returnImportMode, setReturnImportMode] = useState<'replace' | 'append'>('replace');
+  const [returnSavedNotice, setReturnSavedNotice] = useState<string | null>(null);
+  const [statusNotice, setStatusNotice] = useState<{ type: 'success' | 'error' | 'info'; message: string } | null>(null);
+
   const fileInputRef = useRef<HTMLInputElement>(null);
   const mappingInputRef = useRef<HTMLInputElement>(null);
+  const returnInputRef = useRef<HTMLInputElement>(null);
+
+  // Canonical deduplicated mappings for preview without duplicate keys
+  const uniqueMappings = React.useMemo(() => {
+    const map = new Map<string, ProductMappingItem>();
+    for (const m of productMappings.values()) {
+      const key = `${(m.SKU || '').trim().toUpperCase()}|${(m.itemId || '').trim().toUpperCase()}`;
+      if (key !== '|' && !map.has(key)) {
+        map.set(key, m);
+      }
+    }
+    return Array.from(map.values());
+  }, [productMappings]);
 
   if (!isOpen) return null;
 
@@ -87,6 +126,7 @@ export const DataUploadModal: React.FC<DataUploadModalProps> = ({
     if (!file) return;
 
     setLoading(true);
+    setStatusNotice(null);
     setCurrentFile(file);
     setProcessingSummary(null);
     setUploadProgress({
@@ -97,7 +137,7 @@ export const DataUploadModal: React.FC<DataUploadModalProps> = ({
 
     try {
       const buffer = await file.arrayBuffer();
-      const wb = XLSX.read(buffer, { type: 'array' });
+      const wb = safeReadWorkbook(buffer, { type: 'array' });
       setWorkbook(wb);
 
       setUploadProgress({
@@ -117,9 +157,9 @@ export const DataUploadModal: React.FC<DataUploadModalProps> = ({
         stepName: `文件识别完成，共发现 ${analyses.length} 个工作表。请确认勾选需要处理的 Sheet。`,
         isComplete: false,
       });
-    } catch (err) {
+    } catch (err: any) {
       console.error('File read error:', err);
-      alert('Excel/CSV 读取失败，请确认文件格式无损。');
+      setStatusNotice({ type: 'error', message: 'Excel/CSV 读取失败，请确认文件格式完整无损。' });
       setUploadProgress({ percent: 0, stepName: '解析异常', isComplete: false });
     } finally {
       setLoading(false);
@@ -166,7 +206,7 @@ export const DataUploadModal: React.FC<DataUploadModalProps> = ({
         }, 150);
       } catch (err: any) {
         console.error('Processing error:', err);
-        alert('订单清洗处理出错: ' + (err?.message || '未知错误'));
+        setStatusNotice({ type: 'error', message: '订单清洗处理出错: ' + (err?.message || '未知错误') });
         setLoading(false);
       }
     }, 150);
@@ -178,23 +218,76 @@ export const DataUploadModal: React.FC<DataUploadModalProps> = ({
     if (!file) return;
 
     setLoading(true);
+    setStatusNotice(null);
     try {
       const buffer = await file.arrayBuffer();
-      const wb = XLSX.read(buffer, { type: 'array' });
+      const wb = safeReadWorkbook(buffer, { type: 'array' });
       const mappings = parseProductMappingFile(wb);
 
       if (mappings.length === 0) {
-        alert('未在文件中识别到有效的 SKU/SPU/产品类型 映射数据');
+        setStatusNotice({ type: 'error', message: '未在文件中识别到有效的 SKU/SPU/产品类型 映射数据，请检查表头。' });
       } else {
         onSaveMappings(mappings);
-        alert(`成功导入 ${mappings.length} 条产品映射规则！`);
+        setStatusNotice({ type: 'success', message: `成功导入 ${mappings.length} 条产品映射规则！` });
       }
     } catch (err) {
       console.error('Mapping error:', err);
-      alert('产品映射表读取失败。');
+      setStatusNotice({ type: 'error', message: '产品映射表读取失败，请检查文件格式。' });
     } finally {
       setLoading(false);
     }
+  };
+
+  // Requirement 3: Return Data Upload Handler
+  const handleReturnFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+
+    setLoading(true);
+    setReturnFile(file);
+    setReturnSavedNotice(null);
+    setStatusNotice(null);
+
+    try {
+      const buffer = await file.arrayBuffer();
+      const wb = safeReadWorkbook(buffer, { type: 'array' });
+      const parsed = parseReturnWorkbook(wb, cleanRecords, productMappings, file.name, excludedRecords);
+
+      setParsedReturns(parsed.validReturns);
+      setReturnCancelledCount(parsed.cancelledCount);
+      setReturnTotalParsed(parsed.totalParsedCount);
+      setStatusNotice({
+        type: 'info',
+        message: `退货表解析完成：发现 ${parsed.totalParsedCount} 笔记录，有效纳入 ${parsed.validReturns.length} 笔（已自动过滤 ${parsed.cancelledCount} 笔取消项）。`,
+      });
+    } catch (err: any) {
+      console.error('Failed to parse return file:', err);
+      setStatusNotice({ type: 'error', message: '解析退货数据表失败，请检查文件格式是否规范。' });
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const handleCommitSaveReturns = () => {
+    if (parsedReturns.length === 0) return;
+    onSaveReturns(parsedReturns, returnImportMode);
+    setReturnSavedNotice(`已成功将 ${parsedReturns.length} 条有效退货记录保存入库！`);
+  };
+
+  const handleLoadDemoReturns = () => {
+    const demoRows = generateDemoReturnRows(cleanRecords, excludedRecords);
+    const wb = createDemoReturnWorkbook(cleanRecords, excludedRecords);
+    const parsed = parseReturnWorkbook(wb, cleanRecords, productMappings, 'Walmart_Returns_Demo.xlsx', excludedRecords);
+    setReturnFile(new File([], 'Walmart_Returns_Demo.xlsx'));
+    setParsedReturns(parsed.validReturns);
+    setReturnCancelledCount(parsed.cancelledCount);
+    setReturnTotalParsed(parsed.totalParsedCount);
+    setReturnSavedNotice(null);
+  };
+
+  const handleDownloadDemoReturns = () => {
+    const wb = createDemoReturnWorkbook(cleanRecords, excludedRecords);
+    XLSX.writeFile(wb, 'Walmart_退货数据标准导入模板.xlsx');
   };
 
   // Download Demo Templates
@@ -219,7 +312,7 @@ export const DataUploadModal: React.FC<DataUploadModalProps> = ({
               <span>数据导入与多 Sheet 自动识别中心</span>
             </h2>
             <p className="text-xs text-slate-500 mt-0.5">
-              支持 XLSX / XLS / CSV · 逐 Sheet 扫描识别 · 严格两级过滤 (Cancelled ➔ 单价=0)
+              销售订单与退货数据入库 · 支持 XLSX / XLS / CSV · 自动联动匹配 PO_NO 及 ITEM_ID
             </p>
           </div>
           <button onClick={onClose} className="p-1.5 rounded-lg text-slate-400 hover:text-slate-700 cursor-pointer">
@@ -240,6 +333,16 @@ export const DataUploadModal: React.FC<DataUploadModalProps> = ({
             ① 导入 ERP 订单数据 (支持多Sheet/自动合并)
           </button>
           <button
+            onClick={() => setActiveTab('returns')}
+            className={`py-3 px-4 font-semibold border-b-2 transition-all cursor-pointer ${
+              activeTab === 'returns'
+                ? 'border-rose-600 text-rose-700 bg-white font-bold'
+                : 'border-transparent text-slate-500 hover:text-slate-800'
+            }`}
+          >
+            ② 导入沃尔玛退货数据表 (Walmart Returns)
+          </button>
+          <button
             onClick={() => setActiveTab('mappings')}
             className={`py-3 px-4 font-semibold border-b-2 transition-all cursor-pointer ${
               activeTab === 'mappings'
@@ -247,12 +350,40 @@ export const DataUploadModal: React.FC<DataUploadModalProps> = ({
                 : 'border-transparent text-slate-500 hover:text-slate-800'
             }`}
           >
-            ② 导入产品映射表 (线上SKU ➔ SPU ➔ 产品类型)
+            ③ 导入产品映射表 (线上SKU ➔ SPU ➔ 分类)
           </button>
         </div>
 
         {/* Body */}
         <div className="p-6 overflow-y-auto flex-1 space-y-5 text-xs">
+          {/* Status Notice Banner */}
+          {statusNotice && (
+            <div
+              className={`p-3 rounded-xl border flex items-center justify-between animate-fadeIn ${
+                statusNotice.type === 'error'
+                  ? 'bg-rose-50 border-rose-200 text-rose-800'
+                  : statusNotice.type === 'success'
+                  ? 'bg-emerald-50 border-emerald-200 text-emerald-800'
+                  : 'bg-blue-50 border-blue-200 text-blue-800'
+              }`}
+            >
+              <div className="flex items-center space-x-2">
+                {statusNotice.type === 'error' ? (
+                  <AlertTriangle className="w-4 h-4 text-rose-600 shrink-0" />
+                ) : (
+                  <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
+                )}
+                <span>{statusNotice.message}</span>
+              </div>
+              <button
+                onClick={() => setStatusNotice(null)}
+                className="text-slate-400 hover:text-slate-600 cursor-pointer ml-2"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+          )}
+
           {activeTab === 'orders' && (
             <div className="space-y-4">
               {/* Demo Data Notice */}
@@ -475,6 +606,143 @@ export const DataUploadModal: React.FC<DataUploadModalProps> = ({
             </div>
           )}
 
+          {/* TAB 2: WALMART RETURN DATA IMPORT (Requirement 3) */}
+          {activeTab === 'returns' && (
+            <div className="space-y-4">
+              {/* Return Policy & Column Definition Notice */}
+              <div className="bg-rose-50/70 border border-rose-200 rounded-xl p-3 text-xs text-rose-950 flex items-center justify-between">
+                <div className="flex items-center space-x-2 font-bold text-rose-900">
+                  <FileSpreadsheet className="w-4 h-4 text-rose-600" />
+                  <span>退货报表导入</span>
+                  <HelpTooltip
+                    title="退货导入字段与口径"
+                    content="系统提取 PO_NO、QUANTITY、RETURN_REASON、ITEM_ID、KEEP_IT、ORDER_AMOUNT、REFUND_COVERED_BY、REFUND_STATUS。自动排除 Cancelled 订单，并回溯原单月份及品类。"
+                  />
+                </div>
+                <span className="text-[11px] text-rose-700 bg-white border border-rose-200 px-2 py-0.5 rounded font-medium">
+                  自动过滤 Cancelled 订单
+                </span>
+              </div>
+
+              {/* Upload Dropzone */}
+              <div
+                onClick={() => returnInputRef.current?.click()}
+                className="border-2 border-dashed border-rose-300 hover:border-rose-500 bg-rose-50/20 hover:bg-rose-50/50 rounded-2xl p-6 text-center cursor-pointer transition-all"
+              >
+                <input
+                  type="file"
+                  ref={returnInputRef}
+                  onChange={handleReturnFileChange}
+                  accept=".xlsx,.xls,.csv"
+                  className="hidden"
+                />
+                <FileSpreadsheet className="w-10 h-10 text-rose-600 mx-auto mb-2 opacity-90" />
+                <div className="text-sm font-bold text-slate-800">
+                  {returnFile ? returnFile.name : '点击或拖拽上传沃尔玛后台退货报表'}
+                </div>
+                <p className="text-xs text-slate-500 mt-1">支持从 Walmart Seller Center 下载的 .xlsx, .xls, .csv 报表</p>
+              </div>
+
+              {/* Action Buttons: Template & Demo Load */}
+              <div className="flex flex-wrap items-center justify-between gap-3 p-3 rounded-xl bg-slate-50 border border-slate-200">
+                <div className="flex items-center space-x-2 text-slate-700">
+                  <Download className="w-4 h-4 text-emerald-600" />
+                  <span>快捷操作或格式参考：</span>
+                </div>
+                <div className="flex items-center space-x-2">
+                  <button
+                    onClick={handleDownloadDemoReturns}
+                    className="px-2.5 py-1 rounded bg-white text-slate-700 border border-slate-300 hover:bg-slate-100 cursor-pointer font-medium"
+                  >
+                    下载沃尔玛退货数据模板
+                  </button>
+                  <button
+                    onClick={handleLoadDemoReturns}
+                    className="px-2.5 py-1 rounded bg-amber-50 text-amber-800 border border-amber-300 hover:bg-amber-100 cursor-pointer font-semibold"
+                  >
+                    载入退货示例数据
+                  </button>
+                </div>
+              </div>
+
+              {/* Parsed Result Box */}
+              {parsedReturns.length > 0 && (
+                <div className="p-4 rounded-xl bg-emerald-50 border border-emerald-300 text-emerald-950 space-y-3">
+                  <div className="flex items-center justify-between">
+                    <div className="flex items-center space-x-2 font-bold">
+                      <CheckCircle2 className="w-5 h-5 text-emerald-600" />
+                      <span>退货文件解析成功！</span>
+                    </div>
+                    <span className="text-xs bg-emerald-100 text-emerald-800 border border-emerald-300 px-2 py-0.5 rounded font-mono font-semibold">
+                      有效纳入: {parsedReturns.length.toLocaleString()} 条
+                    </span>
+                  </div>
+
+                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-xs font-mono bg-white p-3 rounded-lg border border-emerald-200 text-slate-800">
+                    <div>
+                      原始总条数: <strong className="text-slate-900">{returnTotalParsed.toLocaleString()}</strong>
+                    </div>
+                    <div>
+                      Cancelled 排除: <strong className="text-rose-700">{returnCancelledCount.toLocaleString()}</strong>
+                    </div>
+                    <div>
+                      已关联销售原单: <strong className="text-blue-700 font-bold">{parsedReturns.filter((r) => r.isMatched).length.toLocaleString()}</strong>
+                    </div>
+                    <div>
+                      仅退款 (Keep It): <strong className="text-amber-700">{parsedReturns.filter((r) => r.keepIt).length.toLocaleString()}</strong>
+                    </div>
+                  </div>
+
+                  {/* Mode Selector & Commit Button */}
+                  <div className="flex flex-wrap items-center justify-between gap-3 pt-2 border-t border-emerald-200">
+                    <div className="flex items-center space-x-4">
+                      <label className="flex items-center space-x-1.5 cursor-pointer">
+                        <input
+                          type="radio"
+                          name="returnImportMode"
+                          checked={returnImportMode === 'replace'}
+                          onChange={() => setReturnImportMode('replace')}
+                          className="text-blue-600"
+                        />
+                        <span className="text-slate-800 font-semibold">覆盖现有退货数据</span>
+                      </label>
+                      <label className="flex items-center space-x-1.5 cursor-pointer">
+                        <input
+                          type="radio"
+                          name="returnImportMode"
+                          checked={returnImportMode === 'append'}
+                          onChange={() => setReturnImportMode('append')}
+                          className="text-blue-600"
+                        />
+                        <span className="text-slate-600">追加合并至现有数据</span>
+                      </label>
+                    </div>
+
+                    <button
+                      onClick={handleCommitSaveReturns}
+                      className="px-4 py-1.5 rounded-lg text-xs font-bold bg-emerald-700 hover:bg-emerald-800 text-white shadow-xs cursor-pointer flex items-center space-x-1.5"
+                    >
+                      <span>保存退货数据入库</span>
+                      <ArrowRight className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
+
+                  {returnSavedNotice && (
+                    <div className="p-2 rounded bg-emerald-100 text-emerald-800 font-semibold text-center text-xs">
+                      {returnSavedNotice}
+                    </div>
+                  )}
+                </div>
+              )}
+
+              {/* Current database status */}
+              <div className="p-3 rounded-xl bg-slate-50 border border-slate-200 flex items-center justify-between text-xs text-slate-600">
+                <span>当前系统已入库退货记录：</span>
+                <span className="font-mono font-bold text-slate-900">{returnRecords.length.toLocaleString()} 条</span>
+              </div>
+            </div>
+          )}
+
           {activeTab === 'mappings' && (
             <div className="space-y-4">
               <div
@@ -490,13 +758,13 @@ export const DataUploadModal: React.FC<DataUploadModalProps> = ({
                 />
                 <Layers className="w-10 h-10 text-indigo-600 mx-auto mb-2 opacity-90" />
                 <div className="text-sm font-bold text-slate-800">上传产品映射表 (Product Mapping)</div>
-                <p className="text-xs text-slate-500 mt-1">包含列: SKU (对应线上商品SKU) · SPU · 产品类型</p>
+                <p className="text-xs text-slate-500 mt-1">包含列: 线上商品SKU · Item ID (商品编号, 可选) · SPU · 产品类型</p>
               </div>
 
               <div className="flex items-center justify-between p-3 rounded-xl bg-slate-50 border border-slate-200">
                 <div className="flex items-center space-x-2 text-slate-700">
                   <Download className="w-4 h-4 text-emerald-600" />
-                  <span>下载标准产品映射表模板</span>
+                  <span>下载标准产品映射表模板 (含 Item ID 列)</span>
                 </div>
                 <button
                   onClick={handleDownloadDemoMapping}
@@ -507,14 +775,21 @@ export const DataUploadModal: React.FC<DataUploadModalProps> = ({
               </div>
 
               <div className="p-4 rounded-xl bg-slate-50 border border-slate-200">
-                <div className="font-bold text-slate-800 mb-2">当前生效的产品映射规则 ({productMappings.size} 条)</div>
+                <div className="font-bold text-slate-800 mb-2">当前生效的产品映射规则 ({uniqueMappings.length} 条)</div>
                 <div className="max-h-48 overflow-y-auto space-y-1 font-mono text-[11px]">
-                  {Array.from(productMappings.values()).map((m) => (
+                  {uniqueMappings.map((m, idx) => (
                     <div
-                      key={m.SKU}
+                      key={`${m.SKU || m.itemId || 'm'}_${idx}`}
                       className="p-2 rounded bg-white border border-slate-200 flex items-center justify-between"
                     >
-                      <span className="text-blue-700 font-semibold">{m.SKU}</span>
+                      <div className="flex items-center space-x-2">
+                        <span className="text-blue-700 font-semibold">{m.SKU || '-'}</span>
+                        {m.itemId && (
+                          <span className="text-indigo-600 font-mono text-[10px] bg-indigo-50 px-1.5 py-0.5 rounded border border-indigo-200">
+                            Item: {m.itemId}
+                          </span>
+                        )}
+                      </div>
                       <span className="text-slate-400">➔</span>
                       <span className="text-emerald-700 font-semibold">{m.SPU}</span>
                       <span className="text-slate-400">➔</span>
@@ -529,9 +804,11 @@ export const DataUploadModal: React.FC<DataUploadModalProps> = ({
 
         {/* Footer */}
         <div className="px-6 py-3 border-t border-slate-200 bg-slate-50 flex items-center justify-between">
-          <span className="text-slate-500 text-[11px]">
-            数据将保存在浏览器本地 IndexedDB，保障企业数据隐私且刷新不丢失
-          </span>
+          <div className="flex items-center space-x-1.5 text-slate-500 text-[11px]">
+            <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600" />
+            <span>本地安全存储</span>
+            <HelpTooltip title="存储说明" content="数据保存在浏览器本地 IndexedDB，保障企业数据隐私且页面刷新不丢失。" />
+          </div>
           <button
             onClick={onClose}
             className="px-4 py-1.5 rounded-lg bg-slate-200 hover:bg-slate-300 text-slate-800 text-xs font-semibold cursor-pointer"

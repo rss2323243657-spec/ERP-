@@ -24,8 +24,8 @@ import {
   ChevronRight,
   Filter,
 } from 'lucide-react';
-import { StandardSalesRecord } from '../types/sales';
-import { filterAndAggregateSales } from '../services/dataProcessor';
+import { StandardSalesRecord, DeepPeriodAnalytics } from '../types/sales';
+import { filterAndAggregateSales, computeDeepPeriodAnalytics } from '../services/dataProcessor';
 import { exportAiReportAsMarkdown } from '../services/exporter';
 
 interface SalesAiAnalysisTabProps {
@@ -83,6 +83,7 @@ export const SalesAiAnalysisTab: React.FC<SalesAiAnalysisTabProps> = ({
   const [isOfflineEngine, setIsOfflineEngine] = useState(false);
   const [copied, setCopied] = useState(false);
   const [activeReportTab, setActiveReportTab] = useState<'full' | 'takeaways' | 'details' | 'causes' | 'actions'>('full');
+  const [deepDimensionTab, setDeepDimensionTab] = useState<'attribution' | 'priceTiers' | 'orderDepth' | 'pareto' | 'bcg' | 'fx'>('attribution');
 
   // Extract all distinct periods from data
   const availablePeriodsByGranularity = useMemo(() => {
@@ -315,7 +316,37 @@ export const SalesAiAnalysisTab: React.FC<SalesAiAnalysisTabProps> = ({
     });
   }, [allRecords, effectiveSingleDateRange]);
 
-  // Robust High-Fidelity Local Deterministic Report Generator (Requirement 5)
+  // Deep Multi-Dimensional Analytics Model (Requirement 2 & Requirement 4)
+  const deepAnalytics = useMemo<DeepPeriodAnalytics | null>(() => {
+    if (analysisMode === 'singlePeriod') {
+      const curRecs = singlePeriodStats.filteredRecords;
+      return computeDeepPeriodAnalytics(curRecs, undefined, `单周期: ${effectiveSingleDateRange[0] || '起始'} 至 ${effectiveSingleDateRange[1] || '至今'}`);
+    } else {
+      if (effectivePeriods.length === 0) return null;
+      const latestP = effectivePeriods[effectivePeriods.length - 1];
+      const priorP = effectivePeriods.length > 1 ? effectivePeriods[effectivePeriods.length - 2] : undefined;
+
+      const getRecs = (p?: { key: string; gran: 'week' | 'month' | 'quarter' | 'year' }) => {
+        if (!p) return [];
+        return allRecords.filter((r) =>
+          p.gran === 'week'
+            ? r.week === p.key
+            : p.gran === 'quarter'
+            ? r.quarter === p.key
+            : p.gran === 'year'
+            ? String(r.year) === p.key
+            : r.month === p.key
+        );
+      };
+
+      const curRecs = getRecs(latestP);
+      const priorRecs = getRecs(priorP);
+      const label = priorP ? `${latestP.label} (对比 ${priorP.label})` : latestP.label;
+      return computeDeepPeriodAnalytics(curRecs, priorRecs, label);
+    }
+  }, [analysisMode, effectivePeriods, singlePeriodStats.filteredRecords, effectiveSingleDateRange, allRecords]);
+
+  // Robust High-Fidelity Local Deterministic Report Generator (Requirement 2 & Requirement 5)
   const generateLocalDeterministicReport = (): string => {
     const isMulti = analysisMode !== 'singlePeriod';
 
@@ -330,8 +361,82 @@ export const SalesAiAnalysisTab: React.FC<SalesAiAnalysisTabProps> = ({
       const overallAspChange = lastP.averageSellingPrice - firstP.averageSellingPrice;
       const overallMarginChange = (lastP.basicGrossMargin - firstP.basicGrossMargin) * 100;
 
-      const topCats = multiPeriodBreakdowns.categories.slice(0, 3);
-      const topSpus = multiPeriodBreakdowns.spus.slice(0, 4);
+      // 1. Volume-Price Attribution Details
+      const vpa = deepAnalytics?.volumePriceAttribution;
+      const vpaSection = vpa
+        ? `### 二、量价归因深度分解 (Volume vs Price Effect)
+- **销售额净变动**: **${vpa.diffSales >= 0 ? '+' : ''}$${vpa.diffSales.toFixed(2)}** (较对比基期)
+- **销量规模拉动效应 (Volume Effect)**: **${vpa.volumeEffect >= 0 ? '+' : ''}$${vpa.volumeEffect.toFixed(2)}** (${vpa.diffSales !== 0 ? ((vpa.volumeEffect / Math.abs(vpa.diffSales)) * 100).toFixed(1) : '0'}%)
+- **单价溢价变动效应 (Price/ASP Effect)**: **${vpa.priceEffect >= 0 ? '+' : ''}$${vpa.priceEffect.toFixed(2)}** (${vpa.diffSales !== 0 ? ((vpa.priceEffect / Math.abs(vpa.diffSales)) * 100).toFixed(1) : '0'}%)
+- **深度业务定性**: ${vpa.description}`
+        : '';
+
+      // 2. Price Tier Matrix
+      const tiers = deepAnalytics?.priceTiers || [];
+      let priceTierTable = '';
+      if (tiers.length > 0) {
+        priceTierTable = `### 三、价格带结构与动销贡献矩阵
+| 价格带区间 | 战略定位 | SKU数 | 最终销量 (件) | 销量占比 | 最终销售额 ($) | 销售额占比 | 平均ASP | 基础毛利率 |
+| :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- |
+` + tiers.map((t) => `| **${t.priceRange}** | ${t.tierName} | ${t.skuCount} | ${t.salesQuantity.toLocaleString()} | ${(t.salesQtyShare * 100).toFixed(1)}% | $${t.finalSales.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} | **${(t.finalSalesShare * 100).toFixed(1)}%** | $${t.asp.toFixed(2)} | **${(t.basicGrossMargin * 100).toFixed(1)}%** |`).join('\n') + `\n
+> **价格带透视**: 全店营收主要由 **${tiers.reduce((max, cur) => cur.finalSales > (max?.finalSales || 0) ? cur : max, tiers[0])?.tierName || '主力价格带'}** 贡献，高毛利率护城河主要位于 **${tiers.slice().sort((a, b) => b.basicGrossMargin - a.basicGrossMargin)[0]?.tierName || '高客单价格带'}**。`;
+      }
+
+      // 3. Pareto 80/20 & Concentration Risk
+      const pareto = deepAnalytics?.paretoAnalysis;
+      let paretoSection = '';
+      if (pareto) {
+        paretoSection = `### 四、帕累托 20/80 集中度与单品脆弱度评估
+- **Top 1 爆款单品**: **${pareto.top1Sku.sku}** (${pareto.top1Sku.spu}) 独占全店 **${(pareto.top1Sku.salesShare * 100).toFixed(1)}%** 销售额与 **${(pareto.top1Sku.profitShare * 100).toFixed(1)}%** 毛利额。
+- **Top 3 主力集中度**: 累计贡献销售额 **$${pareto.top3Skus.sales.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}**，占比 **${(pareto.top3Skus.salesShare * 100).toFixed(1)}%**。
+- **头部 20% SKU (共 ${pareto.top20PctSkus.count} 款)**: 贡献全店 **${(pareto.top20PctSkus.salesShare * 100).toFixed(1)}%** 销售额。
+- **长尾/滞销 SKU 诊断**: 发现 **${pareto.longTailSkus.count}** 款长尾低动销 SKU，沉淀占用采购成本折合 **$${pareto.longTailSkus.capitalCostUSD.toFixed(2)}**。
+- **店铺脆弱度判定**: **【${pareto.fragilityLevel === 'high' ? '高风险集中型 (脆弱度评分 ' + pareto.fragilityScore + '/100)' : pareto.fragilityLevel === 'medium' ? '中度集中型' : '稳健均衡型'}】**。${pareto.diagnosticNote}`;
+      }
+
+      // 4. Order Depth & Units per Order (Requirement 4)
+      const depth = deepAnalytics?.orderDepth;
+      let depthSection = '';
+      if (depth) {
+        depthSection = `### 五、订单深度与连带购买率剖析 (发货数量 vs 去重订单数)
+- **有效履约订单数**: **${depth.orderCount.toLocaleString()} 笔** (严格依靠【订单号 + 线上商品SKU + 发货数量>0】判定去重有效订单)
+- **实际出库发货数量**: **${depth.salesQuantity.toLocaleString()} 件**
+- **单均发货件数 (Units per Order)**: **${depth.unitsPerOrder.toFixed(2)} 件/单**
+- **客单价 (AOV)**: **$${depth.aov.toFixed(2)}** vs **单件均价 (ASP)**: **$${depth.asp.toFixed(2)}**
+- **深度研判**: ${depth.depthAssessment}`;
+      }
+
+      // 5. BCG Matrix (Volume-Margin Quadrants)
+      const bcg = deepAnalytics?.bcgMatrix;
+      let bcgSection = '';
+      if (bcg) {
+        bcgSection = `### 六、品类量利四象限 (BCG Matrix) 战略定位
+- **基准交叉线**: 全店 SKU 平均销量 **${Math.round(bcg.avgQty)} 件**，平均基础毛利率 **${(bcg.avgMargin * 100).toFixed(1)}%**
+1. **🌟 明星款 (高销量 + 高毛利)**: ${bcg.stars.length > 0 ? bcg.stars.map((s) => `【${s.sku}】(销量 ${s.qty}件, 毛利率 ${(s.margin * 100).toFixed(1)}%)`).join('、') : '暂无典型明星品'} ➔ **行动指引**: 倾斜 70% 广告预算，顶格锁定 Buy Box，优先空运/海快保供。
+2. **🐮 金牛款 (高销量 + 低毛利)**: ${bcg.cashCows.length > 0 ? bcg.cashCows.map((s) => `【${s.sku}】(销量 ${s.qty}件, 毛利率 ${(s.margin * 100).toFixed(1)}%)`).join('、') : '暂无金牛品'} ➔ **行动指引**: 维持大盘流量入口地位，压缩头程慢船成本，禁止全店无差别高额优惠券。
+3. **❓ 问号/潜力款 (低销量 + 高毛利)**: ${bcg.questionMarks.length > 0 ? bcg.questionMarks.map((s) => `【${s.sku}】(销量 ${s.qty}件, 毛利率 ${(s.margin * 100).toFixed(1)}%)`).join('、') : '暂无问号品'} ➔ **行动指引**: Listing A+ 视觉重塑，测试 Sponsored Products 宽泛词引流，提高曝光转化。
+4. **🐕 瘦狗/淘汰款 (低销量 + 低毛利)**: ${bcg.dogs.length > 0 ? bcg.dogs.map((s) => `【${s.sku}】(销量 ${s.qty}件, 毛利率 ${(s.margin * 100).toFixed(1)}%)`).join('、') : '暂无瘦狗品'} ➔ **行动指引**: 停止付费广告推广，适度降价清库存出清，释放 WFS 仓储库容。`;
+      }
+
+      // 6. Exchange Rate Sensitivity
+      const fx = deepAnalytics?.exchangeRateSensitivity;
+      let fxSection = '';
+      if (fx) {
+        fxSection = `### 七、汇率成本穿透与利润安全边际压力测试
+- **当期执行基准汇率**: **${fx.currentAvgRate.toFixed(4)}** (采购成本统一以人民币折算为美金销售成本)
+- **压力测试结论**: ${fx.sensitivitySummary}`;
+      }
+
+      // 7. Actionable Playbook
+      const pb = deepAnalytics?.actionablePlaybook;
+      const playbookSection = pb
+        ? `### 八、针对性 Walmart 运营落地建议与后续行动措施
+1. **价格与 Buy Box 防御策略**: ${pb.priceStrategy}
+2. **WFS 仓储与安全库存覆盖**: ${pb.inventoryWfs}
+3. **连带购买与客单价拓展**: ${pb.basketExpansion}
+4. **尾部长尾 SKU 优化止血**: ${pb.longTailOptimization}
+5. **Walmart Connect 广告预算精细化再分配**: ${pb.adBudgetAllocation}`
+        : '';
 
       return `# Walmart US 多周期对比趋势深度 AI 运营诊断报告
 
@@ -347,7 +452,7 @@ export const SalesAiAnalysisTab: React.FC<SalesAiAnalysisTabProps> = ({
           ? '近3年跨年走势'
           : '多期对比'
       } · ${focusTheme === 'comprehensive' ? '全店综合健康度' : focusTheme === 'volume_price' ? '量额与客单价归因' : focusTheme === 'margin_action' ? '毛利与成本管控' : '品类结构演变'}  
-**数据统计基准**: 100% 依据实际发货数量 × 单价有效销售额 · 统一月度汇率折算美金成本  
+**数据统计基准**: 订单最终销售额 = 实际发货数量 × 单价有效销售额 (finalSales) · 订单数依靠【订单号 + 线上商品SKU + 发货数量>0】联合判定
 
 ---
 
@@ -363,102 +468,124 @@ export const SalesAiAnalysisTab: React.FC<SalesAiAnalysisTabProps> = ({
        : '全店整体销售表现平稳，进入存量盘整期，核心关注毛利率与客单价结构提升。'
    }
 
----
-
-### 二、关键维度异动对比剖析 (量额、ASP、毛利拆解)
 ${multiPeriodMetrics
   .map(
     (m, i) =>
       `• **${m.label}**:
    - 最终销售额: **$${m.finalSales.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}** ${i > 0 && m.salesGrowthFromPrev != null ? `(较上期 ${m.salesGrowthFromPrev >= 0 ? '+' : ''}${(m.salesGrowthFromPrev * 100).toFixed(1)}%)` : '(基准起点)'}
    - 出库销售量: **${m.salesQuantity.toLocaleString()} 件** ${i > 0 && m.qtyGrowthFromPrev != null ? `(较上期 ${m.qtyGrowthFromPrev >= 0 ? '+' : ''}${(m.qtyGrowthFromPrev * 100).toFixed(1)}%)` : ''}
+   - 有效订单数: **${m.orderCount.toLocaleString()} 笔** (单均件数: ${(m.orderCount > 0 ? (m.salesQuantity / m.orderCount).toFixed(2) : '1.00')} 件/单)
    - 平均售价 (ASP): **$${m.averageSellingPrice.toFixed(2)}** ${i > 0 && m.aspChangeFromPrev != null ? `(较上期 ${m.aspChangeFromPrev >= 0 ? '+' : ''}$${m.aspChangeFromPrev.toFixed(2)})` : ''}
-   - 基础毛利率: **${(m.basicGrossMargin * 100).toFixed(1)}%** (基础毛利: $${m.basicGrossProfit.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}) ${i > 0 && m.marginChangeFromPrev != null ? `[变动 ${m.marginChangeFromPrev >= 0 ? '+' : ''}${m.marginChangeFromPrev.toFixed(1)} 个百分点]` : ''}`
+   - 基础毛利率: **${(m.basicGrossMargin * 100).toFixed(1)}%** (基础毛利: $${m.basicGrossProfit.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })})`
   )
   .join('\n\n')}
 
-**量额关系量化拆解**:
-- 客单价 (ASP) 累计变动 **${overallAspChange >= 0 ? '+' : ''}$${overallAspChange.toFixed(2)}**，基础毛利率变动 **${overallMarginChange >= 0 ? '+' : ''}${overallMarginChange.toFixed(1)}%**。
-- ${
-  overallGrowth > 0 && overallQtyGrowth > 0
-    ? '【量额双增】：销售额提升由发货销量规模扩大主导拉动，表明主力产品市场需求与库存转化处于良性周期。'
-    : overallGrowth < 0 && overallQtyGrowth < 0
-    ? '【量额同降】：销售额回落主要受出库发货件数减少直接拖累。注意：当前仅基于ERP发货数据，不可直接武断归因“广告失效”，需先排查WFS断货、促销降权或季节更迭。'
-    : overallGrowth > 0 && overallQtyGrowth <= 0
-    ? '【价增量平】：销售额增长主要由高客单价产品占比提升或降价折扣减少所贡献，量能尚未完全释放。'
-    : '【以价换量】：销量有所增加但销售额未同步跟进，反映出平均成交单价下滑，需密切监控促销打折侵蚀利润底线。'
-}
+---
+
+${vpaSection}
 
 ---
 
-### 三、品类与主力产品结构演变驱动力
-1. **核心品类支撑格局**:
-${topCats
-  .map(
-    (c, i) =>
-      `   ${i + 1}. **${c.category}**: 累计销售额 $${c.totalSales.toFixed(2)}，周期内份额稳定度良好，是维持全店现金流的核心压舱石。`
-  )
-  .join('\n')}
-
-2. **主力 SPU 动销梯队**:
-${topSpus
-  .map(
-    (s, i) =>
-      `   ${i + 1}. **${s.spu}** (${s.category}): 累计销售额 $${s.totalSales.toFixed(2)}，是主要销售与毛利贡献单品。`
-  )
-  .join('\n')}
+${priceTierTable}
 
 ---
 
-### 四、深层业务原因归因解析 (严谨逻辑推演)
-1. **价格与折扣策略假说**:
-   - 周期内 ASP 波动直接反映了产品结构迁移或店铺促销折扣力度的调整。若毛利率同期下滑，通常意味着为抢占 Buy Box 或清库存而实施了较激进的减价。
-2. **履约与库存周转假说**:
-   - 结合 Walmart 平台特点，出库量骤降多与 WFS (Walmart Fulfillment Services) 入库断档、调拨延迟或库容受限有关。
-3. **行业季节性与平台流量规律**:
-   - 跨周与跨月维度的变化紧密贴合促销大促（如 Walmart Plus Week、秋季大促、Q4 黑五网一暖身）的流量潮汐节奏。
+${paretoSection}
 
 ---
 
-### 五、潜在经营风险预警
-1. **单品/单一品类依赖度风险**: 前头部主力产品贡献了全店超 60% 销售，一旦核心 SKU 遭遇跟卖、断货或评价异动，全店业绩将承受剧烈下行波动。
-2. **汇率与成本变动毛利挤压**: 当前结算采用当期汇率统一换算商品人民币采购成本，汇率剧烈波动时对薄利 SKU 冲击尤甚。
+${depthSection}
 
 ---
 
-### 六、针对性 Walmart 运营落地建议与后续行动措施
-1. **主力爆款稳盘与 WFS 备货**:
-   - 对贡献前 80% 销售的头部 SPU，制定严格的“30天安全库存”预警机制，利用海快/空运与美森快船组合补货，彻底斩断断货隐患。
-2. **价格带分层与毛利防火墙**:
-   - 将现有产品划分为【引流款（低毛利保单量）】、【利润款（毛利率 30%+ 稳利润）】及【形象款】，严禁全线无差别打折。
-3. **长尾与滞销 SKU 止血汰换**:
-   - 对连续 3 个周期销量低于 5 件且毛利率低于 15% 的尾部 SKU，果断进行库存出清或下架，将资金与广告预算集中倾斜给高产出爆款。
-4. **多周期持续监控机制**:
-   - 建议运营团队按自然周持续跟踪【近3周】异动，按月度复盘【近3个月】结构，确保运营决策始终基于真实发货底账与稳健财务核算！`;
+${bcgSection}
+
+---
+
+${fxSection}
+
+---
+
+${playbookSection}`;
     } else {
-      // Single period report
+      // Single period report with full deep dimensions
       const k = singlePeriodStats.kpis;
       const tc = singlePeriodStats.timeComparison;
+      const vpa = deepAnalytics?.volumePriceAttribution;
+      const tiers = deepAnalytics?.priceTiers || [];
+      const pareto = deepAnalytics?.paretoAnalysis;
+      const depth = deepAnalytics?.orderDepth;
+      const bcg = deepAnalytics?.bcgMatrix;
+      const fx = deepAnalytics?.exchangeRateSensitivity;
+      const pb = deepAnalytics?.actionablePlaybook;
+
       return `# Walmart US 独立维度 AI 运营深度诊断报告
 
 **分析范围**: ${effectiveSingleDateRange[0] || effectiveSingleDateRange[1] ? `${effectiveSingleDateRange[0] || '起始'} 至 ${effectiveSingleDateRange[1] || '至今'}` : '全部历史记录'}  
-**核心核算指标**: 最终销售额 $${k.finalSales.toFixed(2)} | 发货销量 ${k.salesQuantity.toLocaleString()} 件 | 基础毛利率 ${(k.basicGrossMargin * 100).toFixed(1)}% | ASP $${k.averageSellingPrice.toFixed(2)}  
+**核心核算指标**: 最终销售额 $${k.finalSales.toFixed(2)} | 发货销量 ${k.salesQuantity.toLocaleString()} 件 | 订单数 ${k.orderCount.toLocaleString()} 笔 | 基础毛利率 ${(k.basicGrossMargin * 100).toFixed(1)}% | ASP $${k.averageSellingPrice.toFixed(2)}  
+**数据统一口径**: 订单最终销售额 = 实际发货数量 × 商品单价 · 订单数依靠【订单号 + 线上商品SKU + 发货数量>0】联合判定
+
+---
 
 ### 一、整体销售表现概括
 - 本分析期内有效销售额为 **$${k.finalSales.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}**，实际出库发货数量为 **${k.salesQuantity.toLocaleString()} 件**，完成有效订单 **${k.orderCount.toLocaleString()} 笔**。
 - 平均销售单价 (ASP) 为 **$${k.averageSellingPrice.toFixed(2)}**，全店基础毛利率达到 **${(k.basicGrossMargin * 100).toFixed(1)}%**，实现毛利总额 **$${k.basicGrossProfit.toFixed(2)}**。
+${tc?.priorSales ? `- 较上一周期销售额变动: ${(tc.momSalesChange != null ? (tc.momSalesChange * 100).toFixed(1) + '%' : '持平')}，销量变动: ${(tc.momQtyChange != null ? (tc.momQtyChange * 100).toFixed(1) + '%' : '持平')}。` : ''}
 
-### 二、量额与环比趋势分析
-${tc?.priorSales ? `- 较上一周期销售额变动: ${(tc.momSalesChange != null ? (tc.momSalesChange * 100).toFixed(1) + '%' : '持平')}，销量变动: ${(tc.momQtyChange != null ? (tc.momQtyChange * 100).toFixed(1) + '%' : '持平')}。` : '- 当前所选时间段为单一周期或历史全局汇总。'}
+---
 
-### 三、品类与产品矩阵健康度
-- 当前在售动销品类 **${singlePeriodStats.aggregatedByProductType.length} 个**，动销 SPU **${singlePeriodStats.aggregatedBySpu.length} 款**，动销 SKU **${singlePeriodStats.aggregatedBySku.length} 个**。
-- 头部主力产品为全店业绩提供坚实底座，品类集中度保持在安全区间。
+${vpa ? `### 二、量价归因深度分解 (Volume vs Price Effect)
+- **销售额变动**: **${vpa.diffSales >= 0 ? '+' : ''}$${vpa.diffSales.toFixed(2)}**
+- **销量规模效应 (Volume Effect)**: **${vpa.volumeEffect >= 0 ? '+' : ''}$${vpa.volumeEffect.toFixed(2)}** (${vpa.diffSales !== 0 ? ((vpa.volumeEffect / Math.abs(vpa.diffSales)) * 100).toFixed(1) : '0'}%)
+- **单价溢价效应 (Price Effect)**: **${vpa.priceEffect >= 0 ? '+' : ''}$${vpa.priceEffect.toFixed(2)}** (${vpa.diffSales !== 0 ? ((vpa.priceEffect / Math.abs(vpa.diffSales)) * 100).toFixed(1) : '0'}%)
+- **定性研判**: ${vpa.description}` : ''}
 
-### 四、Walmart 实战运营落地建议
-1. 强化高毛利 SKU 的广告位占领，确保核心关键词 Search In-Grid 曝光。
-2. 密切跟踪发货与库存周转天数，防止热销品在平台大促期间遭遇断货停权。
-3. 动态结合月度汇率优化供应链采购结算成本，锁定合理毛利空间。`;
+---
+
+${tiers.length > 0 ? `### 三、价格带结构与动销矩阵
+| 价格带区间 | 战略定位 | SKU数 | 最终销量 (件) | 销量占比 | 最终销售额 ($) | 销售额占比 | 平均ASP | 基础毛利率 |
+| :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- |
+` + tiers.map((t) => `| **${t.priceRange}** | ${t.tierName} | ${t.skuCount} | ${t.salesQuantity.toLocaleString()} | ${(t.salesQtyShare * 100).toFixed(1)}% | $${t.finalSales.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} | **${(t.finalSalesShare * 100).toFixed(1)}%** | $${t.asp.toFixed(2)} | **${(t.basicGrossMargin * 100).toFixed(1)}%** |`).join('\n') : ''}
+
+---
+
+${pareto ? `### 四、帕累托 20/80 集中度与单爆款脆弱度评估
+- **Top 1 爆款单品**: **${pareto.top1Sku.sku}** (${pareto.top1Sku.spu}) 独占全店 **${(pareto.top1Sku.salesShare * 100).toFixed(1)}%** 销售额与 **${(pareto.top1Sku.profitShare * 100).toFixed(1)}%** 毛利额。
+- **Top 3 主力集中度**: 累计贡献销售额 **$${pareto.top3Skus.sales.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}**，占比 **${(pareto.top3Skus.salesShare * 100).toFixed(1)}%**。
+- **长尾/滞销 SKU**: 发现 **${pareto.longTailSkus.count}** 款长尾低动销 SKU，沉淀占用采购成本折合 **$${pareto.longTailSkus.capitalCostUSD.toFixed(2)}**。
+- **脆弱度评分**: **【${pareto.fragilityScore}/100 - ${pareto.fragilityLevel === 'high' ? '高风险集中' : pareto.fragilityLevel === 'medium' ? '中度集中' : '稳健均衡'}】**。${pareto.diagnosticNote}` : ''}
+
+---
+
+${depth ? `### 五、订单深度与连带购买率 (发货数量 vs 去重订单数)
+- **有效履约订单数**: **${depth.orderCount.toLocaleString()} 笔** (依靠【订单号 + 线上商品SKU + 发货数量>0】判定去重有效订单)
+- **实际出库发货数量**: **${depth.salesQuantity.toLocaleString()} 件**
+- **单均发货件数 (Units per Order)**: **${depth.unitsPerOrder.toFixed(2)} 件/单**
+- **客单价 (AOV)**: **$${depth.aov.toFixed(2)}** vs **单件均价 (ASP)**: **$${depth.asp.toFixed(2)}**
+- **连带深度研判**: ${depth.depthAssessment}` : ''}
+
+---
+
+${bcg ? `### 六、品类量利四象限 (BCG Matrix) 战略定位
+- **明星款 (高销量+高毛利)**: ${bcg.stars.length > 0 ? bcg.stars.map((s) => `【${s.sku}】(销量 ${s.qty}件, 毛利 ${(s.margin * 100).toFixed(1)}%)`).join('、') : '暂无典型明星品'}
+- **金牛款 (高销量+低毛利)**: ${bcg.cashCows.length > 0 ? bcg.cashCows.map((s) => `【${s.sku}】(销量 ${s.qty}件, 毛利 ${(s.margin * 100).toFixed(1)}%)`).join('、') : '暂无金牛品'}
+- **问号款 (低销量+高毛利)**: ${bcg.questionMarks.length > 0 ? bcg.questionMarks.map((s) => `【${s.sku}】(销量 ${s.qty}件, 毛利 ${(s.margin * 100).toFixed(1)}%)`).join('、') : '暂无问号品'}
+- **瘦狗款 (低销量+低毛利)**: ${bcg.dogs.length > 0 ? bcg.dogs.map((s) => `【${s.sku}】(销量 ${s.qty}件, 毛利 ${(s.margin * 100).toFixed(1)}%)`).join('、') : '暂无瘦狗品'}` : ''}
+
+---
+
+${fx ? `### 七、汇率成本穿透与利润安全边际压力测试
+- **执行基准汇率**: **${fx.currentAvgRate.toFixed(4)}**
+- **压力测试**: ${fx.sensitivitySummary}` : ''}
+
+---
+
+${pb ? `### 八、针对性 Walmart 运营落地建议与后续行动措施
+1. **价格与 Buy Box 防御**: ${pb.priceStrategy}
+2. **WFS 仓储覆盖与库存**: ${pb.inventoryWfs}
+3. **连带购买与客单价拓展**: ${pb.basketExpansion}
+4. **长尾 SKU 止血汰换**: ${pb.longTailOptimization}
+5. **广告预算再分配**: ${pb.adBudgetAllocation}` : ''}`;
     }
   };
 
@@ -509,6 +636,7 @@ ${tc?.priorSales ? `- 较上一周期销售额变动: ${(tc.momSalesChange != nu
             timeRange: multiPeriodMetrics.map((m) => m.label).join(' vs '),
             focusTheme: themePromptMap[focusTheme],
           },
+          deepAnalytics,
         }
       : {
           analysisContext: `Walmart US 单周期深度经营诊断 - ${themePromptMap[focusTheme]}`,
@@ -524,6 +652,7 @@ ${tc?.priorSales ? `- 较上一周期销售额变动: ${(tc.momSalesChange != nu
               : '全部历史期间',
             focusTheme: themePromptMap[focusTheme],
           },
+          deepAnalytics,
         };
 
     try {
@@ -991,6 +1120,461 @@ ${tc?.priorSales ? `- 较上一周期销售额变动: ${(tc.momSalesChange != nu
               </div>
             </div>
           </div>
+        </div>
+      )}
+
+      {/* 2.5 DEEP QUANTITATIVE INTELLIGENCE VISUAL DASHBOARD (Requirement 2 & Requirement 4) */}
+      {deepAnalytics && (
+        <div className="bg-white border border-slate-200 rounded-2xl p-5 shadow-xs space-y-4">
+          <div className="flex flex-wrap items-center justify-between gap-3 pb-3 border-b border-slate-150">
+            <div className="flex items-center space-x-2.5">
+              <div className="w-8 h-8 rounded-xl bg-indigo-50 text-indigo-600 flex items-center justify-center font-bold">
+                <BarChart2 className="w-4.5 h-4.5" />
+              </div>
+              <div>
+                <h3 className="text-sm font-bold text-slate-900 flex items-center space-x-2">
+                  <span>多维深层经营量化透视</span>
+                  <span className="text-[10px] px-2 py-0.5 rounded-full bg-indigo-50 text-indigo-700 font-mono font-semibold border border-indigo-200">
+                    深度量化模型
+                  </span>
+                </h3>
+                <p className="text-xs text-slate-500">
+                  突破表层数字复述 · 涵盖价量杜邦拆解、价格带矩阵、订单深度/连带率、80/20脆弱度、BCG四象限与汇率敏感度
+                </p>
+              </div>
+            </div>
+
+            {/* Sub-tabs for the 6 Deep Dimensions */}
+            <div className="flex items-center flex-wrap gap-1 bg-slate-100 p-1 rounded-xl text-xs">
+              <button
+                onClick={() => setDeepDimensionTab('attribution')}
+                className={`px-2.5 py-1 rounded-lg font-medium cursor-pointer transition-all ${
+                  deepDimensionTab === 'attribution'
+                    ? 'bg-white text-indigo-700 font-bold shadow-xs'
+                    : 'text-slate-600 hover:text-slate-900'
+                }`}
+              >
+                📈 价量归因拆解
+              </button>
+              <button
+                onClick={() => setDeepDimensionTab('priceTiers')}
+                className={`px-2.5 py-1 rounded-lg font-medium cursor-pointer transition-all ${
+                  deepDimensionTab === 'priceTiers'
+                    ? 'bg-white text-indigo-700 font-bold shadow-xs'
+                    : 'text-slate-600 hover:text-slate-900'
+                }`}
+              >
+                🏷️ 价格带渗透矩阵
+              </button>
+              <button
+                onClick={() => setDeepDimensionTab('orderDepth')}
+                className={`px-2.5 py-1 rounded-lg font-medium cursor-pointer transition-all ${
+                  deepDimensionTab === 'orderDepth'
+                    ? 'bg-white text-indigo-700 font-bold shadow-xs'
+                    : 'text-slate-600 hover:text-slate-900'
+                }`}
+              >
+                🛒 订单深度与连带率
+              </button>
+              <button
+                onClick={() => setDeepDimensionTab('pareto')}
+                className={`px-2.5 py-1 rounded-lg font-medium cursor-pointer transition-all ${
+                  deepDimensionTab === 'pareto'
+                    ? 'bg-white text-indigo-700 font-bold shadow-xs'
+                    : 'text-slate-600 hover:text-slate-900'
+                }`}
+              >
+                ⚖️ 80/20集中度与脆弱度
+              </button>
+              <button
+                onClick={() => setDeepDimensionTab('bcg')}
+                className={`px-2.5 py-1 rounded-lg font-medium cursor-pointer transition-all ${
+                  deepDimensionTab === 'bcg'
+                    ? 'bg-white text-indigo-700 font-bold shadow-xs'
+                    : 'text-slate-600 hover:text-slate-900'
+                }`}
+              >
+                🧭 BCG 量利四象限
+              </button>
+              <button
+                onClick={() => setDeepDimensionTab('fx')}
+                className={`px-2.5 py-1 rounded-lg font-medium cursor-pointer transition-all ${
+                  deepDimensionTab === 'fx'
+                    ? 'bg-white text-indigo-700 font-bold shadow-xs'
+                    : 'text-slate-600 hover:text-slate-900'
+                }`}
+              >
+                💱 汇率成本压力测试
+              </button>
+            </div>
+          </div>
+
+          {/* Tab 1: Volume vs Price Attribution */}
+          {deepDimensionTab === 'attribution' && (
+            <div className="space-y-3 animate-fadeIn text-xs">
+              <div className="grid grid-cols-1 md:grid-cols-4 gap-3">
+                <div className="p-3 rounded-xl bg-slate-50 border border-slate-200">
+                  <div className="text-slate-500 font-medium">销售额净变动</div>
+                  <div className="text-lg font-bold font-mono text-slate-900 mt-1">
+                    {deepAnalytics.volumePriceAttribution.diffSales >= 0 ? '+' : ''}$
+                    {deepAnalytics.volumePriceAttribution.diffSales.toFixed(2)}
+                  </div>
+                  <div className="text-[11px] text-slate-400 mt-1">
+                    相比前一对比基期
+                  </div>
+                </div>
+
+                <div className="p-3 rounded-xl bg-blue-50/60 border border-blue-200">
+                  <div className="text-blue-700 font-medium flex items-center justify-between">
+                    <span>销量规模拉动效应 (Volume Effect)</span>
+                    <span className="font-mono text-[10px] font-bold">
+                      {deepAnalytics.volumePriceAttribution.volumeEffectPct.toFixed(1)}%
+                    </span>
+                  </div>
+                  <div className="text-lg font-bold font-mono text-blue-900 mt-1">
+                    {deepAnalytics.volumePriceAttribution.volumeEffect >= 0 ? '+' : ''}$
+                    {deepAnalytics.volumePriceAttribution.volumeEffect.toFixed(2)}
+                  </div>
+                  <div className="text-[11px] text-blue-600 mt-1">
+                    (Q1 - Q0) × P0 贡献额
+                  </div>
+                </div>
+
+                <div className="p-3 rounded-xl bg-indigo-50/60 border border-indigo-200">
+                  <div className="text-indigo-700 font-medium flex items-center justify-between">
+                    <span>单价调整拉动效应 (Price Effect)</span>
+                    <span className="font-mono text-[10px] font-bold">
+                      {deepAnalytics.volumePriceAttribution.priceEffectPct.toFixed(1)}%
+                    </span>
+                  </div>
+                  <div className="text-lg font-bold font-mono text-indigo-900 mt-1">
+                    {deepAnalytics.volumePriceAttribution.priceEffect >= 0 ? '+' : ''}$
+                    {deepAnalytics.volumePriceAttribution.priceEffect.toFixed(2)}
+                  </div>
+                  <div className="text-[11px] text-indigo-600 mt-1">
+                    (P1 - P0) × Q1 贡献额
+                  </div>
+                </div>
+
+                <div className="p-3 rounded-xl bg-slate-50 border border-slate-200">
+                  <div className="text-slate-500 font-medium">驱动力性质判定</div>
+                  <div className="mt-1">
+                    <span className="inline-block px-2.5 py-1 rounded-lg font-bold text-xs bg-indigo-100 text-indigo-800 border border-indigo-200">
+                      {deepAnalytics.volumePriceAttribution.attributionType === 'volume_driven'
+                        ? '🚀 纯销量规模驱动型'
+                        : deepAnalytics.volumePriceAttribution.attributionType === 'price_driven'
+                        ? '💎 客单价溢价驱动型'
+                        : deepAnalytics.volumePriceAttribution.attributionType === 'price_cut_for_volume'
+                        ? '⚠️ 以价换量 (降价侵蚀利润)'
+                        : deepAnalytics.volumePriceAttribution.attributionType === 'price_hike_hedging'
+                        ? '🛡️ 提价对冲销量缩减'
+                        : '⚖️ 量价均衡驱动'}
+                    </span>
+                  </div>
+                  <div className="text-[11px] text-slate-500 mt-1">
+                    定量拆解增长本质
+                  </div>
+                </div>
+              </div>
+
+              <div className="p-3 rounded-xl bg-slate-50 border border-slate-200 text-slate-700 leading-relaxed">
+                <strong>商业归因诊断：</strong>
+                {deepAnalytics.volumePriceAttribution.description}
+              </div>
+            </div>
+          )}
+
+          {/* Tab 2: Price Tiers */}
+          {deepDimensionTab === 'priceTiers' && (
+            <div className="space-y-3 animate-fadeIn text-xs">
+              <div className="overflow-x-auto">
+                <table className="w-full text-left font-mono">
+                  <thead className="bg-slate-50 text-slate-600 border-b border-slate-200">
+                    <tr>
+                      <th className="py-2 px-3 font-semibold font-sans">价格区间</th>
+                      <th className="py-2 px-3 font-semibold font-sans">战略角色定位</th>
+                      <th className="py-2 px-3 font-semibold text-right">SKU数</th>
+                      <th className="py-2 px-3 font-semibold text-right">最终销量 (件)</th>
+                      <th className="py-2 px-3 font-semibold text-right">销量占比</th>
+                      <th className="py-2 px-3 font-semibold text-right">最终销售额 ($)</th>
+                      <th className="py-2 px-3 font-semibold text-right">销售额占比</th>
+                      <th className="py-2 px-3 font-semibold text-right">平均ASP</th>
+                      <th className="py-2 px-3 font-semibold text-right font-sans">基础毛利率</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-150">
+                    {deepAnalytics.priceTiers.map((tier) => (
+                      <tr key={tier.tierKey} className="hover:bg-slate-50">
+                        <td className="py-2.5 px-3 font-bold text-slate-900">{tier.priceRange}</td>
+                        <td className="py-2.5 px-3 font-sans">
+                          <span className="px-2 py-0.5 rounded bg-slate-100 text-slate-700 font-medium">
+                            {tier.strategicRole}
+                          </span>
+                        </td>
+                        <td className="py-2.5 px-3 text-right">{tier.skuCount}</td>
+                        <td className="py-2.5 px-3 text-right text-slate-800">{tier.salesQuantity.toLocaleString()}</td>
+                        <td className="py-2.5 px-3 text-right text-slate-500">{(tier.salesQtyShare * 100).toFixed(1)}%</td>
+                        <td className="py-2.5 px-3 text-right font-bold text-blue-700">${tier.finalSales.toFixed(2)}</td>
+                        <td className="py-2.5 px-3 text-right font-bold text-blue-900">{(tier.finalSalesShare * 100).toFixed(1)}%</td>
+                        <td className="py-2.5 px-3 text-right text-amber-800">${tier.asp.toFixed(2)}</td>
+                        <td className="py-2.5 px-3 text-right font-bold text-emerald-700">{(tier.basicGrossMargin * 100).toFixed(1)}%</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          )}
+
+          {/* Tab 3: Order Depth & Units per Order (Requirement 4) */}
+          {deepDimensionTab === 'orderDepth' && (
+            <div className="space-y-3 animate-fadeIn text-xs">
+              <div className="grid grid-cols-1 md:grid-cols-4 gap-3">
+                <div className="p-3 rounded-xl bg-slate-50 border border-slate-200">
+                  <div className="text-slate-500 font-medium">有效去重订单数</div>
+                  <div className="text-xl font-bold font-mono text-blue-700 mt-1">
+                    {deepAnalytics.orderDepth.orderCount.toLocaleString()} <span className="text-xs font-normal">单</span>
+                  </div>
+                  <div className="text-[11px] text-slate-500 mt-1">
+                    判定: 订单号 + 线上SKU + 发货数量&gt;0
+                  </div>
+                </div>
+
+                <div className="p-3 rounded-xl bg-slate-50 border border-slate-200">
+                  <div className="text-slate-500 font-medium">出库最终销量</div>
+                  <div className="text-xl font-bold font-mono text-slate-900 mt-1">
+                    {deepAnalytics.orderDepth.salesQuantity.toLocaleString()} <span className="text-xs font-normal">件</span>
+                  </div>
+                  <div className="text-[11px] text-slate-500 mt-1">
+                    发货件数真实累加
+                  </div>
+                </div>
+
+                <div className="p-3 rounded-xl bg-amber-50/70 border border-amber-200">
+                  <div className="text-amber-800 font-medium flex items-center justify-between">
+                    <span>单均件数 / 连带率 (Units/Order)</span>
+                    <span className="text-[10px] bg-amber-200/80 px-1 rounded font-bold font-mono">深度</span>
+                  </div>
+                  <div className="text-xl font-bold font-mono text-amber-900 mt-1">
+                    {deepAnalytics.orderDepth.unitsPerOrder.toFixed(2)} <span className="text-xs font-normal">件/单</span>
+                  </div>
+                  <div className="text-[11px] text-amber-700 mt-1">
+                    销量 ÷ 订单数
+                  </div>
+                </div>
+
+                <div className="p-3 rounded-xl bg-emerald-50/60 border border-emerald-200">
+                  <div className="text-emerald-800 font-medium">客单价 AOV vs 件单价 ASP</div>
+                  <div className="text-base font-bold font-mono text-emerald-900 mt-1">
+                    ${deepAnalytics.orderDepth.aov.toFixed(2)} <span className="text-slate-400 font-normal">vs</span> ${deepAnalytics.orderDepth.asp.toFixed(2)}
+                  </div>
+                  <div className="text-[11px] text-emerald-700 mt-1">
+                    剪刀差: +${(deepAnalytics.orderDepth.aov - deepAnalytics.orderDepth.asp).toFixed(2)}
+                  </div>
+                </div>
+              </div>
+
+              <div className="p-3 rounded-xl bg-blue-50/50 border border-blue-200 text-slate-700 leading-relaxed">
+                <strong>订单深度业务解读：</strong>
+                {deepAnalytics.orderDepth.depthAssessment}
+              </div>
+            </div>
+          )}
+
+          {/* Tab 4: Pareto Analysis & Fragility */}
+          {deepDimensionTab === 'pareto' && (
+            <div className="space-y-3 animate-fadeIn text-xs">
+              <div className="grid grid-cols-1 md:grid-cols-4 gap-3">
+                <div className="p-3 rounded-xl bg-rose-50/60 border border-rose-200">
+                  <div className="text-rose-700 font-medium">Top 1 爆款集中度</div>
+                  <div className="text-lg font-bold font-mono text-rose-900 mt-1 truncate">
+                    {deepAnalytics.paretoAnalysis.top1Sku.sku}
+                  </div>
+                  <div className="text-[11px] text-rose-700 mt-1">
+                    销售占比: {(deepAnalytics.paretoAnalysis.top1Sku.salesShare * 100).toFixed(1)}% | 毛利占比: {(deepAnalytics.paretoAnalysis.top1Sku.profitShare * 100).toFixed(1)}%
+                  </div>
+                </div>
+
+                <div className="p-3 rounded-xl bg-slate-50 border border-slate-200">
+                  <div className="text-slate-500 font-medium">Top 3 主力集中度</div>
+                  <div className="text-lg font-bold font-mono text-slate-900 mt-1">
+                    {(deepAnalytics.paretoAnalysis.top3Skus.salesShare * 100).toFixed(1)}%
+                  </div>
+                  <div className="text-[11px] text-slate-500 mt-1">
+                    贡献销售额: ${deepAnalytics.paretoAnalysis.top3Skus.sales.toFixed(2)}
+                  </div>
+                </div>
+
+                <div className="p-3 rounded-xl bg-amber-50/70 border border-amber-200">
+                  <div className="text-amber-800 font-medium">长尾滞销 SKU 沉淀资金</div>
+                  <div className="text-lg font-bold font-mono text-amber-900 mt-1">
+                    ${deepAnalytics.paretoAnalysis.longTailSkus.capitalCostUSD.toFixed(2)}
+                  </div>
+                  <div className="text-[11px] text-amber-700 mt-1">
+                    涉及 {deepAnalytics.paretoAnalysis.longTailSkus.count} 款低动销 SKU (后50%)
+                  </div>
+                </div>
+
+                <div className="p-3 rounded-xl bg-slate-50 border border-slate-200">
+                  <div className="text-slate-500 font-medium flex items-center justify-between">
+                    <span>店铺脆弱度综合评分</span>
+                    <span className={`text-[10px] px-1.5 py-0.5 rounded font-bold ${
+                      deepAnalytics.paretoAnalysis.fragilityLevel === 'high'
+                        ? 'bg-rose-100 text-rose-800'
+                        : 'bg-emerald-100 text-emerald-800'
+                    }`}>
+                      {deepAnalytics.paretoAnalysis.fragilityLevel === 'high' ? '高风险' : '稳健'}
+                    </span>
+                  </div>
+                  <div className="text-lg font-bold font-mono text-slate-900 mt-1">
+                    {deepAnalytics.paretoAnalysis.fragilityScore} <span className="text-xs font-normal text-slate-400">/ 100</span>
+                  </div>
+                  <div className="w-full bg-slate-200 rounded-full h-1.5 mt-2">
+                    <div
+                      className={`h-1.5 rounded-full ${
+                        deepAnalytics.paretoAnalysis.fragilityScore > 70 ? 'bg-rose-500' : 'bg-emerald-500'
+                      }`}
+                      style={{ width: `${Math.min(100, deepAnalytics.paretoAnalysis.fragilityScore)}%` }}
+                    />
+                  </div>
+                </div>
+              </div>
+
+              <div className="p-3 rounded-xl bg-slate-50 border border-slate-200 text-slate-700 leading-relaxed">
+                <strong>脆弱度风险诊断：</strong>
+                {deepAnalytics.paretoAnalysis.diagnosticNote}
+              </div>
+            </div>
+          )}
+
+          {/* Tab 5: BCG Matrix */}
+          {deepDimensionTab === 'bcg' && (
+            <div className="space-y-3 animate-fadeIn text-xs">
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                {/* Stars */}
+                <div className="p-3.5 rounded-xl bg-emerald-50/50 border border-emerald-200 space-y-2">
+                  <div className="flex items-center justify-between font-bold text-emerald-900">
+                    <span className="flex items-center space-x-1">
+                      <span>🌟 明星款 (高销量 + 高毛利)</span>
+                    </span>
+                    <span className="font-mono">{deepAnalytics.bcgMatrix.stars.length} 款</span>
+                  </div>
+                  <div className="flex flex-wrap gap-1.5">
+                    {deepAnalytics.bcgMatrix.stars.slice(0, 6).map((s, idx) => (
+                      <span key={`${s.sku}_${idx}`} className="px-2 py-0.5 rounded bg-emerald-100 text-emerald-900 font-mono text-[11px] font-semibold">
+                        {s.sku} ({s.qty}件, {(s.margin * 100).toFixed(0)}%)
+                      </span>
+                    ))}
+                  </div>
+                  <div className="text-[11px] text-emerald-800 pt-1 border-t border-emerald-200/60">
+                    🎯 <strong>战略指引：</strong>顶配广告资源锁定 Buy Box，保障 WFS 充足安全库存。
+                  </div>
+                </div>
+
+                {/* Cash Cows */}
+                <div className="p-3.5 rounded-xl bg-blue-50/50 border border-blue-200 space-y-2">
+                  <div className="flex items-center justify-between font-bold text-blue-900">
+                    <span className="flex items-center space-x-1">
+                      <span>🐮 金牛款 (高销量 + 偏低毛利)</span>
+                    </span>
+                    <span className="font-mono">{deepAnalytics.bcgMatrix.cashCows.length} 款</span>
+                  </div>
+                  <div className="flex flex-wrap gap-1.5">
+                    {deepAnalytics.bcgMatrix.cashCows.slice(0, 6).map((s, idx) => (
+                      <span key={`${s.sku}_${idx}`} className="px-2 py-0.5 rounded bg-blue-100 text-blue-900 font-mono text-[11px] font-semibold">
+                        {s.sku} ({s.qty}件, {(s.margin * 100).toFixed(0)}%)
+                      </span>
+                    ))}
+                  </div>
+                  <div className="text-[11px] text-blue-800 pt-1 border-t border-blue-200/60">
+                    🎯 <strong>战略指引：</strong>稳定现金流，严控大促折扣侵蚀，推动供应链采购降本。
+                  </div>
+                </div>
+
+                {/* Question Marks */}
+                <div className="p-3.5 rounded-xl bg-amber-50/50 border border-amber-200 space-y-2">
+                  <div className="flex items-center justify-between font-bold text-amber-900">
+                    <span className="flex items-center space-x-1">
+                      <span>❓ 问号/潜力款 (低销量 + 高毛利)</span>
+                    </span>
+                    <span className="font-mono">{deepAnalytics.bcgMatrix.questionMarks.length} 款</span>
+                  </div>
+                  <div className="flex flex-wrap gap-1.5">
+                    {deepAnalytics.bcgMatrix.questionMarks.slice(0, 6).map((s, idx) => (
+                      <span key={`${s.sku}_${idx}`} className="px-2 py-0.5 rounded bg-amber-100 text-amber-900 font-mono text-[11px] font-semibold">
+                        {s.sku} ({s.qty}件, {(s.margin * 100).toFixed(0)}%)
+                      </span>
+                    ))}
+                  </div>
+                  <div className="text-[11px] text-amber-800 pt-1 border-t border-amber-200/60">
+                    🎯 <strong>战略指引：</strong>优化 Listing A+ 视觉，增加宽泛词广告曝光，挖掘爆款潜能。
+                  </div>
+                </div>
+
+                {/* Dogs */}
+                <div className="p-3.5 rounded-xl bg-rose-50/50 border border-rose-200 space-y-2">
+                  <div className="flex items-center justify-between font-bold text-rose-900">
+                    <span className="flex items-center space-x-1">
+                      <span>🐕 瘦狗/淘汰款 (低销量 + 低毛利)</span>
+                    </span>
+                    <span className="font-mono">{deepAnalytics.bcgMatrix.dogs.length} 款</span>
+                  </div>
+                  <div className="flex flex-wrap gap-1.5">
+                    {deepAnalytics.bcgMatrix.dogs.slice(0, 6).map((s, idx) => (
+                      <span key={`${s.sku}_${idx}`} className="px-2 py-0.5 rounded bg-rose-100 text-rose-900 font-mono text-[11px] font-semibold">
+                        {s.sku} ({s.qty}件, {(s.margin * 100).toFixed(0)}%)
+                      </span>
+                    ))}
+                  </div>
+                  <div className="text-[11px] text-rose-800 pt-1 border-t border-rose-200/60">
+                    🎯 <strong>战略指引：</strong>果断关停付费广告，小幅折价清仓，腾退 WFS 仓储库容。
+                  </div>
+                </div>
+              </div>
+            </div>
+          )}
+
+          {/* Tab 6: FX Stress Test */}
+          {deepDimensionTab === 'fx' && (
+            <div className="space-y-3 animate-fadeIn text-xs">
+              <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+                <div className="p-3 rounded-xl bg-slate-50 border border-slate-200">
+                  <div className="text-slate-500 font-medium">当前基准执行汇率</div>
+                  <div className="text-lg font-bold font-mono text-slate-900 mt-1">
+                    {deepAnalytics.exchangeRateSensitivity.currentAvgRate.toFixed(4)}
+                  </div>
+                  <div className="text-[11px] text-slate-500 mt-1">
+                    基准基础毛利率: {(deepAnalytics.exchangeRateSensitivity.baseMargin * 100).toFixed(2)}%
+                  </div>
+                </div>
+
+                <div className="p-3 rounded-xl bg-rose-50/60 border border-rose-200">
+                  <div className="text-rose-700 font-medium">人民币升值 2% 压力测试 (采购成本上升)</div>
+                  <div className="text-lg font-bold font-mono text-rose-900 mt-1">
+                    {(deepAnalytics.exchangeRateSensitivity.rateAppreciated2Pct.grossMargin * 100).toFixed(2)}%
+                  </div>
+                  <div className="text-[11px] text-rose-700 mt-1 font-mono font-bold">
+                    毛利率变动: {(deepAnalytics.exchangeRateSensitivity.rateAppreciated2Pct.marginDiff * 100).toFixed(2)}%
+                  </div>
+                </div>
+
+                <div className="p-3 rounded-xl bg-emerald-50/60 border border-emerald-200">
+                  <div className="text-emerald-700 font-medium">人民币贬值 2% 模拟测试 (采购成本下降)</div>
+                  <div className="text-lg font-bold font-mono text-emerald-900 mt-1">
+                    {(deepAnalytics.exchangeRateSensitivity.rateDepreciated2Pct.grossMargin * 100).toFixed(2)}%
+                  </div>
+                  <div className="text-[11px] text-emerald-700 mt-1 font-mono font-bold">
+                    毛利率变动: +{(deepAnalytics.exchangeRateSensitivity.rateDepreciated2Pct.marginDiff * 100).toFixed(2)}%
+                  </div>
+                </div>
+              </div>
+
+              <div className="p-3 rounded-xl bg-slate-50 border border-slate-200 text-slate-700 leading-relaxed">
+                <strong>汇率压力测试结论：</strong>
+                {deepAnalytics.exchangeRateSensitivity.sensitivitySummary}
+              </div>
+            </div>
+          )}
         </div>
       )}
 

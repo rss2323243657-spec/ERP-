@@ -119,6 +119,7 @@ export const SkuRankTable: React.FC<SkuRankTableProps> = ({ skuList, onSelectSku
               <th
                 onClick={() => handleSort('salesQuantity')}
                 className="py-2.5 px-3 font-semibold text-right cursor-pointer hover:text-slate-900"
+                title="最终销量 = 发货件数累计（例如某SKU发货265件）"
               >
                 <div className="flex items-center justify-end space-x-1">
                   <span>最终销量</span>
@@ -126,8 +127,19 @@ export const SkuRankTable: React.FC<SkuRankTableProps> = ({ skuList, onSelectSku
                 </div>
               </th>
               <th
+                onClick={() => handleSort('orderCount')}
+                className="py-2.5 px-3 font-semibold text-right cursor-pointer hover:text-slate-900"
+                title="有效去重订单数"
+              >
+                <div className="flex items-center justify-end space-x-1">
+                  <span className="text-blue-700 font-bold">订单数</span>
+                  <ArrowUpDown className="w-3 h-3 text-slate-400" />
+                </div>
+              </th>
+              <th
                 onClick={() => handleSort('finalSales')}
                 className="py-2.5 px-3 font-semibold text-right cursor-pointer hover:text-slate-900"
+                title="最终销售额 = 发货数量 × 商品单价"
               >
                 <div className="flex items-center justify-end space-x-1">
                   <span>最终销售额</span>
@@ -187,7 +199,7 @@ export const SkuRankTable: React.FC<SkuRankTableProps> = ({ skuList, onSelectSku
               const rankNum = (currentPage - 1) * pageSize + idx + 1;
               return (
                 <tr
-                  key={row.key}
+                  key={`${row.key || row.onlineProductSKU || 'sku'}_${idx}`}
                   onClick={() => onSelectSku(row.onlineProductSKU || row.key)}
                   className="hover:bg-blue-50/40 transition-colors cursor-pointer group"
                 >
@@ -211,6 +223,7 @@ export const SkuRankTable: React.FC<SkuRankTableProps> = ({ skuList, onSelectSku
                     {row.productType}
                   </td>
                   <td className="py-2.5 px-3 text-right text-slate-800 font-semibold">{row.salesQuantity.toLocaleString()}</td>
+                  <td className="py-2.5 px-3 text-right font-semibold text-blue-700 bg-blue-50/20">{row.orderCount.toLocaleString()}</td>
                   <td className="py-2.5 px-3 text-right font-bold text-slate-900">${row.finalSales.toFixed(2)}</td>
                   <td className="py-2.5 px-3 text-right text-slate-500">${row.salesCost.toFixed(2)}</td>
                   <td className="py-2.5 px-3 text-right text-emerald-700 font-semibold">

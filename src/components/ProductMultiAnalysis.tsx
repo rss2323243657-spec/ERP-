@@ -76,7 +76,7 @@ export const ProductMultiAnalysis: React.FC<ProductMultiAnalysisProps> = ({
     cost: false,
     profit: true,
     margin: true,
-    orders: false,
+    orders: true,
   });
   const [showColSettings, setShowColSettings] = useState(false);
 
@@ -1438,7 +1438,7 @@ export const ProductMultiAnalysis: React.FC<ProductMultiAnalysisProps> = ({
                   const rank = (currentPage - 1) * (pageSize === 99999 ? 0 : pageSize) + idx + 1;
                   return (
                     <tr
-                      key={item.key}
+                      key={`${item.key}_${idx}`}
                       className="hover:bg-slate-50/80 transition-colors group cursor-pointer"
                       onClick={() => {
                         if (activeLevel === 'category') {

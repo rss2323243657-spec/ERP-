@@ -10,6 +10,7 @@ import {
   Minus,
 } from 'lucide-react';
 import { KPIOverview, TimeComparison } from '../types/sales';
+import { HelpTooltip } from './HelpTooltip';
 
 interface KPICardsProps {
   kpis: KPIOverview;
@@ -62,7 +63,10 @@ export const KPICards: React.FC<KPICardsProps> = ({ kpis, timeComparison }) => {
       {/* 1. Final Sales */}
       <div className="bg-white border border-slate-200 p-4 rounded-xl shadow-xs hover:border-blue-400 transition-all">
         <div className="flex items-center justify-between text-slate-500 mb-1.5">
-          <span className="text-xs font-semibold text-slate-700">最终销售额 (finalSales)</span>
+          <div className="flex items-center space-x-1">
+            <span className="text-xs font-semibold text-slate-700">最终销售额</span>
+            <HelpTooltip title="最终销售额" content="统一核算口径：订单的最终销售额 = 实际发货数量 × 商品单价。" />
+          </div>
           <div className="p-1.5 rounded-lg bg-blue-50 text-blue-600">
             <DollarSign className="w-4 h-4" />
           </div>
@@ -79,7 +83,10 @@ export const KPICards: React.FC<KPICardsProps> = ({ kpis, timeComparison }) => {
       {/* 2. Sales Quantity */}
       <div className="bg-white border border-slate-200 p-4 rounded-xl shadow-xs hover:border-indigo-400 transition-all">
         <div className="flex items-center justify-between text-slate-500 mb-1.5">
-          <span className="text-xs font-semibold text-slate-700">最终销量 (出库发货)</span>
+          <div className="flex items-center space-x-1">
+            <span className="text-xs font-semibold text-slate-700">最终销量</span>
+            <HelpTooltip title="最终销量" content="最终销量 = 实际出库发货件数累计，与去重订单数区分。" />
+          </div>
           <div className="p-1.5 rounded-lg bg-indigo-50 text-indigo-600">
             <Package className="w-4 h-4" />
           </div>
@@ -96,7 +103,10 @@ export const KPICards: React.FC<KPICardsProps> = ({ kpis, timeComparison }) => {
       {/* 3. Sales Cost */}
       <div className="bg-white border border-slate-200 p-4 rounded-xl shadow-xs hover:border-slate-350 transition-all">
         <div className="flex items-center justify-between text-slate-500 mb-1.5">
-          <span className="text-xs font-semibold text-slate-700">销售成本 (salesCost)</span>
+          <div className="flex items-center space-x-1">
+            <span className="text-xs font-semibold text-slate-700">销售成本</span>
+            <HelpTooltip title="销售成本" content="实际发货件数 × 商品成本（折算美元）。" />
+          </div>
           <div className="p-1.5 rounded-lg bg-slate-100 text-slate-600">
             <Receipt className="w-4 h-4" />
           </div>
@@ -112,7 +122,10 @@ export const KPICards: React.FC<KPICardsProps> = ({ kpis, timeComparison }) => {
       {/* 4. Basic Gross Profit & Margin */}
       <div className="bg-white border border-slate-200 p-4 rounded-xl shadow-xs hover:border-emerald-400 transition-all">
         <div className="flex items-center justify-between text-slate-500 mb-1.5">
-          <span className="text-xs font-semibold text-slate-700">基础毛利 & 毛利率</span>
+          <div className="flex items-center space-x-1">
+            <span className="text-xs font-semibold text-slate-700">基础毛利 & 毛利率</span>
+            <HelpTooltip title="毛利说明" content="基础毛利 = 最终销售额 - 销售成本。未扣除佣金与WFS履约费用。" />
+          </div>
           <div className="p-1.5 rounded-lg bg-emerald-50 text-emerald-600">
             <TrendingUp className="w-4 h-4" />
           </div>
@@ -131,7 +144,10 @@ export const KPICards: React.FC<KPICardsProps> = ({ kpis, timeComparison }) => {
       {/* 5. ASP & Counts */}
       <div className="bg-white border border-slate-200 p-4 rounded-xl shadow-xs hover:border-amber-400 transition-all">
         <div className="flex items-center justify-between text-slate-500 mb-1.5">
-          <span className="text-xs font-semibold text-slate-700">平均销售单价 (ASP)</span>
+          <div className="flex items-center space-x-1">
+            <span className="text-xs font-semibold text-slate-700">平均单价 (ASP)</span>
+            <HelpTooltip title="ASP说明" content="平均销售单价 = 最终销售额 ÷ 最终发货件数。" />
+          </div>
           <div className="p-1.5 rounded-lg bg-amber-50 text-amber-600">
             <Percent className="w-4 h-4" />
           </div>
@@ -141,8 +157,10 @@ export const KPICards: React.FC<KPICardsProps> = ({ kpis, timeComparison }) => {
         </div>
         <div className="flex items-center justify-between text-[11px] text-slate-500">
           <span>动销SKU: {kpis.activeOnlineSkuCount}</span>
-          <span>SPU: {kpis.activeSpuCount}</span>
-          <span>订单数: {kpis.orderCount}</span>
+          <span className="font-semibold text-blue-700 flex items-center space-x-1">
+            <span>有效订单: {kpis.orderCount} 笔</span>
+            <HelpTooltip content="订单数依照【订单号 + 线上商品SKU + 发货数量>0】联合判定（去重有效订单）。" />
+          </span>
         </div>
       </div>
     </div>
